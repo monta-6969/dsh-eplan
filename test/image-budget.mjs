@@ -114,6 +114,34 @@ listeners['session/event'][0](session, { type: 'step/start' })
 const clean = await run(Array.from({ length: 6 }, (_, i) => image(`h${i}`)))
 check('没有摘要的步骤额度恢复', clean.content.filter((block) => block.type === 'image').length === 6)
 
+// 2026-11-30 session-73adbb3e 的原样：三段录屏各 4 张阶段图 = 12 张，服务端只收 8 张，整轮 400。
+// pre-step 现在直接把窗口里的图压到 6 张，其余换成带路径的文字；上一轮的图（窗口外）不动。
+const digestOf = (id, count) => ({
+  role: 'user',
+  source: { kind: 'video-digest' },
+  content: [{ type: 'text', text: `摘要 ${id}` }, ...Array.from({ length: count }, (_, i) => image(`${id}${i}`))],
+})
+const history = [
+  { role: 'user', content: [{ type: 'text', text: '上一轮' }] },
+  digestOf('old', 4),
+  { role: 'assistant', content: [{ type: 'text', text: '好' }] },
+  { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '新建页' }, image('mine')] },
+  digestOf('a', 4),
+  digestOf('b', 4),
+  digestOf('c', 4),
+]
+const clipped = await (listeners['agent/pre-step'][0])({ agent, signal: undefined }, async () => ({ kind: 'enter', messages: history }))
+const imagesOf = (list) => list.reduce((sum, m) => sum + (m.content ?? []).filter((block) => block.type === 'image').length, 0)
+const omissionsOf = (list) => list.reduce((sum, m) => sum + (m.content ?? []).filter((block) => block.text?.includes('没放进上下文')).length, 0)
+check('三段录屏 12 张在进模型前压到 6 张', imagesOf(clipped.messages.slice(3)) === 6, `${imagesOf(clipped.messages.slice(3))} 张`)
+check('挤掉的 7 张换成带路径的文字', omissionsOf(clipped.messages) === 7, `${omissionsOf(clipped.messages)} 段`)
+check('用户自己贴的那张留着', clipped.messages[3].content.some((block) => block.attachment?.attachmentId === 'mine'))
+check('上一轮的图（窗口外）不动', imagesOf(clipped.messages.slice(0, 3)) === 4)
+check('不改原消息对象（缓存块不被改坏）', history[5].content.filter((block) => block.type === 'image').length === 4)
+listeners['session/event'][0](session, { type: 'step/start' })
+const afterClip = await run([{ type: 'text', text: 'focus' }, ...Array.from({ length: 4 }, (_, i) => image(`k${i}`))])
+check('摘要占满后工具这一步一张都进不去', afterClip.content.filter((block) => block.type === 'image').length === 0)
+
 check('超额时写了日志', logs.length > 0, logs[0] ?? '')
 
 const failed = checks.filter((item) => !item.ok)

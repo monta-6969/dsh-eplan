@@ -76,6 +76,22 @@ if (!VIDEO) {
   let captured = null
   const registered = {}
   const savedImages = []
+  // 假转写引擎：和真服务一样，没 prepare 就没就绪，没就绪 transcribe 直接拒。
+  let enginePhase = 'unprepared'
+  const speechCalls = []
+  const speechService = {
+    resolve: ({ audio }) => ({ provider: { info: { id: 'fake-local' } }, audio }),
+    snapshot: () => ({ providers: [{ id: 'fake-local', preparation: { phase: enginePhase } }], selection: {} }),
+    prepare(id) {
+      speechCalls.push(`prepare:${id}`)
+      setTimeout(() => { enginePhase = 'ready' }, 60)
+    },
+    transcribe: async () => {
+      speechCalls.push(`transcribe:${enginePhase}`)
+      if (enginePhase !== 'ready' && enginePhase !== 'standby') throw new Error('Prepare the local speech provider before recording')
+      return { text: '这一段是讲解' }
+    },
+  }
   const ctx = {
     tools: {
       register: (definition) => {
@@ -85,13 +101,7 @@ if (!VIDEO) {
       },
     },
     get(name) {
-      if (name === 'speechToText') {
-        return {
-          resolve: ({ audio }) => ({ provider: { info: { id: 'fake-local' } }, audio }),
-          transcribe: async () => ({ text: '这一段是讲解' }),
-          prepare() {},
-        }
-      }
+      if (name === 'speechToText') return speechService
       if (name === 'attachments') {
         return {
           fileHostPath: () => VIDEO,
@@ -140,6 +150,48 @@ if (!VIDEO) {
     check('at 命中缓存时只回一张图', againImages.length === 1, `${againImages.length} 张`)
     check('at 命中缓存时不重发全文', againText.length < 300 && !againText.includes('画面阶段'), `${againText.length} 字符`)
     check('at 命中缓存时只报时刻', /这一帧/.test(againText) && !/没有重新解码|摘要已在上文/.test(againText))
+  }
+
+  // ── 转写引擎就绪（2026-11-30 session-73adbb3e：三段录屏讲解全丢，只剩英文报错）────
+  // 现造一段带声音的短片，用独立缓存目录保证走冷启动、真的调到转写。
+  const { buildDigest } = await import('../preset/video-digest.js')
+  const { mkdtempSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { spawnSync } = await import('node:child_process')
+  const { findBinary } = await import('../server/video.mjs')
+  const speechDir = mkdtempSync(join(tmpdir(), 'eplan-speech-'))
+  const spoken = join(speechDir, '有声.mp4')
+  const made = spawnSync(findBinary('ffmpeg'), [
+    '-hide_banner', '-loglevel', 'error', '-y',
+    '-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=5:duration=3',
+    '-f', 'lavfi', '-i', 'sine=frequency=440:duration=3',
+    '-shortest', '-pix_fmt', 'yuv420p', spoken,
+  ], { encoding: 'utf8', timeout: 60000 })
+  if (made.status !== 0) {
+    check('造得出带声音的测试片', false, String(made.stderr ?? '').slice(0, 200))
+  } else {
+    const withSpeech = (service) => ({ get: (name) => (name === 'speechToText' ? service : ctx.get(name)) })
+    const textOf = (result) => result.blocks.find((block) => block.type === 'text')?.text ?? ''
+
+    // 坏引擎：prepare 之后永远卡在 loading。摘要要写清中文原因，且不能把英文原话甩给用户。
+    const stuck = { ...speechService, snapshot: () => ({ providers: [{ id: 'fake-local', preparation: { phase: 'loading', step: 'load' } }] }), prepare() {} }
+    const brokenRoot = mkdtempSync(join(speechDir, 'cache-'))
+    const broken = await buildDigest(withSpeech(stuck), spoken, { workRoot: brokenRoot, prepareTimeoutMs: 800 })
+    check('引擎等不起来时写明中文原因', textOf(broken).includes('本机转写引擎没就绪') && textOf(broken).includes('仍没就绪'), (textOf(broken).match(/讲解：[^\n]*/) ?? [''])[0])
+    check('不再把英文报错甩给用户', !textOf(broken).includes('Prepare the local speech'))
+
+    // 同一缓存、引擎修好：命中缓存也要重转，不能让一次失败永久缓存。
+    speechCalls.length = 0
+    const healed = await buildDigest(withSpeech(speechService), spoken, { workRoot: brokenRoot })
+    check('失败过的缓存命中时重转', /讲解：\d+ 段/.test(textOf(healed)), (textOf(healed).match(/讲解：[^\n]*/) ?? [''])[0])
+    check('先 prepare 再 transcribe', speechCalls[0] === 'prepare:fake-local' && speechCalls[1] === 'transcribe:ready', speechCalls.join(' '))
+
+    // 好引擎冷启动：同样先拉起引擎再转写。
+    speechCalls.length = 0
+    enginePhase = 'unprepared'
+    const fresh = await buildDigest(withSpeech(speechService), spoken, { workRoot: mkdtempSync(join(speechDir, 'fresh-')) })
+    check('冷启动也是 prepare 先于 transcribe', speechCalls[0] === 'prepare:fake-local' && speechCalls[1] === 'transcribe:ready', speechCalls.join(' '))
+    check('讲解进了摘要', /讲解：\d+ 段/.test(textOf(fresh)), (textOf(fresh).match(/讲解：[^\n]*/) ?? [''])[0])
   }
 
   const failed = checks.filter((item) => !item.ok)

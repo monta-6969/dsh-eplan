@@ -139,6 +139,8 @@ check('未就绪时给出下一步', notReady.includes('launch'), '')
 check('未就绪时仍给出技能与手册', notReady.includes('skill(name)') && notReady.includes('handbook('), '')
 
 check('识别录屏任务', boot.__testing.taskHintOf([{ content: [{ type: 'text', text: '<video-digest>…' }] }])?.includes('录屏'), '')
+// bootstrap 跑在 video-digest 内层，看到的是用户原话：认 @ 出来的路径，不认摘要标签。
+check('识别 @ 出来的录屏路径（注入前）', boot.__testing.taskHintOf([{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '新建页 @C:\\a\\x.mp4 @C:\\a\\y.mp4' }] }])?.includes('2 段录屏'), '')
 check('识别参考图任务', boot.__testing.taskHintOf([{ content: [{ type: 'text', text: '看 C:\\a\\b.png' }] }])?.includes('参考图'), '')
 check('普通对话不硬塞任务提示', boot.__testing.taskHintOf([{ content: [{ type: 'text', text: '你好' }] }]) === null, '')
 

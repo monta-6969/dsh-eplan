@@ -1,22 +1,23 @@
 /**
- * 一步最多能带几张图：在工具这一层自己守住，别等模型服务端 400。
+ * 一条回复最多能带几张图：在插件这一层自己守住，别等模型服务端 400。
  *
- * 实测（2026-11-16，session-a24d40d3）：deepseek-v4.1-flash 在一条 assistant 消息之后
- * 最多接受 8 张新图。那次模型在同一步里先 video(maxFrames:8)、再 video(maxFrames:12)，
- * 20 张一起进请求，整轮直接 INVALID_REQUEST —— 程序白跑，用户只看到红字报错。
+ * 服务端的窗口是「最后一条 assistant 消息之后的全部新图」（2026-11-30 实测原话：
+ * "This turn adds 12 images (the images after the last assistant message); this model takes
+ * at most 8 new images per turn"）。8 是硬限制，这里留 2 张余量给用户自己贴的图 → 6。
  *
- * 这个插件在 tools/post-execute 里数图，两条通路一起盖：
- *   - decision.content：普通工具结果里的图片块；
- *   - decision.additionalContexts：PTC 子调用（video 等）的图，会另起一条 user 消息进下一轮。
- * 每出现一条 step/start 就清零：服务端窗口是「最后一条 assistant 消息之后」，而每个 step
- * 就是一次新的请求。超额的图就地换成一行文字（原图路径 + 怎么看）—— 图本来已经落盘，
- * 换文字不丢信息，只是让模型下一轮用 read_image 单独看，比整轮失败好得多。
+ * 两条通路一起盖：
+ *   ① agent/pre-step（prepend，排在 video-digest / bootstrap 外层）：进入模型之前，
+ *      把窗口里超出的图就地换成一行文字。2026-11-30 session-73adbb3e：三段录屏各 4 张
+ *      阶段图 = 12 张，整轮直接 INVALID_REQUEST，程序白跑，用户只看到红字。
+ *      旧的实现只在这里「数一数」，真正能挡的只有工具结果那条路。
+ *   ② tools/post-execute：工具结果里的图（decision.content 与 PTC 子调用 additionalContexts）
+ *      接着窗口里已有的图继续计数。
  *
- * 计数宁可偏严：子调用和顶层结果各记一次时，模型拿到的图更少但不会报错，
- * 而且每条被换掉的图都带着路径，下一轮补得回来。
+ * 超额的图换成「原图路径 + 怎么看」—— 图本来已经落盘，换文字不丢信息，
+ * 只是让模型下一轮用 read_image 单独看，比整轮失败好得多。
  *
- * 为什么在工具层而不是提示词里：提示词只能说「别多调」，管不住模型真的调两次；
- * 这里按实际返回的图片块计数，任何来源（MCP、原生工具、子代理）都盖得住。
+ * 为什么在插件层而不是提示词里：提示词只能说「别多调」，管不住模型真的调两次；
+ * 这里按实际进入请求的图片块计数，任何来源（摘要注入、MCP、原生工具、子代理）都盖得住。
  */
 
 export const name = 'eplan-image-budget'
@@ -25,8 +26,59 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
-/** 一步里实际可以放进上下文的图片上限。8 是服务端硬限制，留 2 张余量给用户自己贴的图。 */
-const BUDGET = 6
+/** 服务端硬限制 8 张新图；留 2 张余量给用户自己贴的图。video-digest 也按这个数分摊。 */
+export const TURN_BUDGET = 6
+
+const isImage = (block) => block?.type === 'image'
+const hasImage = (blocks) => Array.isArray(blocks) && blocks.some(isImage)
+
+/** 服务端计数的窗口：最后一条 assistant 消息之后的那一段；没有 assistant 就是全部。 */
+export function turnWindow(messages) {
+  const list = Array.isArray(messages) ? messages : []
+  let start = 0
+  for (let index = list.length - 1; index >= 0; index -= 1) {
+    if (list[index]?.role === 'assistant') {
+      start = index + 1
+      break
+    }
+  }
+  return list.slice(start)
+}
+
+export function countImages(messages) {
+  return (Array.isArray(messages) ? messages : []).reduce(
+    (sum, message) => sum + (Array.isArray(message?.content) ? message.content.filter(isImage).length : 0),
+    0,
+  )
+}
+
+/**
+ * 把 messages（已经是窗口内的那一段）里第 limit 张之后的图换成文字。
+ * 不改原对象：只有换过图的消息复制一份，其余原样返回 —— video-digest 缓存的块不会被改坏。
+ * @returns {{ messages: object[], kept: number, dropped: number }}
+ */
+export function clipImages(messages, limit, replace) {
+  let remaining = limit
+  let kept = 0
+  let dropped = 0
+  const out = (Array.isArray(messages) ? messages : []).map((message) => {
+    if (!hasImage(message?.content)) return message
+    let changed = false
+    const content = message.content.map((block) => {
+      if (!isImage(block)) return block
+      if (remaining > 0) {
+        remaining -= 1
+        kept += 1
+        return block
+      }
+      dropped += 1
+      changed = true
+      return replace(block, kept + dropped)
+    })
+    return changed ? { ...message, content } : message
+  })
+  return { messages: out, kept, dropped }
+}
 
 /** 附件 → 宿主路径 → 执行世界路径。缺服务时只给提示文字，不当成失败。 */
 function imagePath(ctx, block) {
@@ -44,7 +96,7 @@ function imagePath(ctx, block) {
 }
 
 /**
- * 给用户/模型一个**带 .png 后缀**的副本路径。
+ * 给用户/模型一个**带后缀**的副本路径。
  *
  * 附件仓库里的对象是 sha256 名字、没有扩展名：Windows 双击打不开，
  * 图片查看器和聊天界面预览也认不出（2026-11-16 用户反馈「这是无格式的文件」）。
@@ -80,38 +132,41 @@ function omission(ctx, block, ordinal) {
     : '原图这一轮没取出来'
   return {
     type: 'text',
-    text: `[第 ${ordinal} 张图没放进上下文：一步最多 ${BUDGET} 张。${where}；要看就用 read_image 打开这个 .png，或下一轮再取。]`,
+    text: `[第 ${ordinal} 张图没放进上下文：每条回复最多带 ${TURN_BUDGET} 张新图。${where}；要看就用 read_image 打开它，或下一轮再取。]`,
   }
 }
-
-const isImage = (block) => block?.type === 'image'
-const hasImage = (blocks) => Array.isArray(blocks) && blocks.some(isImage)
 
 export function apply(ctx) {
   if (typeof ctx.on !== 'function') return
 
-  /** sessionId → 本步已放行的图片数。 */
+  /** sessionId → 本步窗口里已经放行的图片数。 */
   const spent = new Map()
-  /** sessionId → 本步开始前（pre-step 注入）已经塞进消息里的图片数。 */
+  /** sessionId → 本步开始前（pre-step）窗口里已有的图片数，等 step/start 再记进 spent。 */
   const pendingPreStep = new Map()
   const keyOf = (session) => {
     const id = session?.header?.id ?? session?.id
     return id === undefined ? 'unknown' : String(id)
   }
 
-  const countImages = (messages) => (messages ?? []).reduce(
-    (sum, message) => sum + (Array.isArray(message?.content) ? message.content.filter(isImage).length : 0),
-    0,
-  )
-
-  // 视频摘要是在 pre-step 里直接把图塞进消息的（video-digest.js），不经过工具结果，
-  // 所以要在这里先记上，否则「摘要 4 张 + focus 4 张」= 8 张刚好顶满服务端上限，再来一张就 400。
-  // prepend:true 让它排在 video-digest 外层，next() 回来时已经能看到注入后的消息。
+  // 视频摘要是在 pre-step 里直接把图塞进消息的（video-digest.js），不经过工具结果。
+  // prepend:true 让这里排在 video-digest 外层：next() 回来时看到的就是最终要发出去的消息，
+  // 窗口里超出的图在这里就换成文字，并把剩下的张数记给工具那条路继续数。
   ctx.on('agent/pre-step', async (payload, next) => {
     const decision = await next()
-    if (decision?.kind !== 'enter') return decision
-    pendingPreStep.set(keyOf(payload?.agent?.session), countImages(decision.messages))
-    return decision
+    if (decision?.kind !== 'enter' || !Array.isArray(decision.messages)) return decision
+
+    const window_ = turnWindow(decision.messages)
+    const before = countImages(window_)
+    const clipped = clipImages(window_, TURN_BUDGET, (block, ordinal) => omission(ctx, block, ordinal))
+    const key = keyOf(payload?.agent?.session)
+    pendingPreStep.set(key, clipped.dropped === 0 ? before : clipped.kept)
+    if (clipped.dropped === 0) return decision
+
+    ctx.logger?.info?.(
+      `eplan: 进入模型前有 ${before} 张新图，超出 ${TURN_BUDGET}，${clipped.dropped} 张换成路径文字`,
+    )
+    const head = decision.messages.slice(0, decision.messages.length - window_.length)
+    return { ...decision, messages: [...head, ...clipped.messages] }
   }, { prepend: true })
 
   ctx.on('session/event', (session, event) => {
@@ -137,7 +192,7 @@ export function apply(ctx) {
 
     const key = keyOf(exec?.agent?.session)
     const used = spent.get(key) ?? 0
-    let budget = BUDGET - used
+    let budget = TURN_BUDGET - used
     let kept = 0
     let dropped = 0
 

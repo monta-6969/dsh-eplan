@@ -435,17 +435,42 @@ function renderBootstrap(facts, runtime, taskHint) {
   return lines.join('\n')
 }
 
-/** 一条用户消息里有没有 @ 到视频/图片：有就说明这是「复刻参考」的活儿。 */
+/**
+ * 用户这一轮发的是什么：录屏还是参考图 —— 有就说明这是「照着画」的活儿。
+ *
+ * 这里跑在 video-digest 注入摘要之前（bootstrap 在它内层），看到的是用户原话：
+ * 所以认的是 @ 出来的视频路径和视频附件块，而不是摘要消息本身。
+ */
 function taskHintOf(messages) {
-  const text = (messages ?? [])
+  const list = Array.isArray(messages) ? messages : []
+  const text = list
     .flatMap((message) => (Array.isArray(message?.content) ? message.content : []))
     .filter((block) => block?.type === 'text')
     .map((block) => String(block.text ?? ''))
     .join('\n')
-  if (/<video-digest>/.test(text)) {
-    return '用户发了一段录屏，摘要已随消息附上（阶段 + 每阶段一张整页图 + 讲解文字）。先读摘要里的单元表，再动手。'
+  const videos = new Set()
+  let attachedImage = false
+  for (const message of list) {
+    if (message?.source?.kind === 'video-digest') videos.add('digest')
+    for (const block of (Array.isArray(message?.content) ? message.content : [])) {
+      if (block?.type === 'file' && /\.(mp4|mkv|mov|avi|wmv|flv|webm|m4v|mpe?g|ts)$/i.test(String(block.attachment?.name ?? ''))) {
+        videos.add(String(block.attachment.name).toLowerCase())
+      }
+      if (block?.type === 'image') attachedImage = true
+    }
   }
-  if (/\.(png|jpe?g|webp|bmp)\b/i.test(text)) {
+  for (const match of text.matchAll(/[A-Za-z]:[\\/][^\r\n"'<>|]*?\.(?:mp4|mkv|mov|avi|wmv|flv|webm|m4v|mpe?g|ts)\b/gi)) {
+    videos.add(match[0].toLowerCase())
+  }
+  if (/<video-digest>/.test(text)) videos.add('tag')
+  if (videos.size > 0) {
+    const count = videos.size
+    const what = count > 1
+      ? `用户发了 ${count} 段录屏，每段都附了摘要（阶段划分 + 部分阶段的整页图 + 讲解文字）；图片额度有限，有的阶段图可能没附上`
+      : '用户发了一段录屏，摘要已随消息附上（阶段 + 每阶段一张整页图 + 讲解文字）'
+    return `${what}。先读摘要里的阶段与讲解，再动手。`
+  }
+  if (attachedImage || /\.(png|jpe?g|webp|bmp)\b/i.test(text)) {
     return '用户给了参考图：先拆单元表（一行一个器件），再画。'
   }
   return null
@@ -465,6 +490,8 @@ export function apply(ctx) {
     const agent = payload?.agent
     const key = String(agent?.session?.id ?? 'unknown')
     if (bootstrapped.has(key)) return decision
+    // 先占位再侦察：同一个会话两个 pre-step 并发时，第二个不再重复注入一份。
+    bootstrapped.add(key)
 
     let runtime
     try {
@@ -478,18 +505,23 @@ export function apply(ctx) {
       inflight.delete(key)
     }
 
-    bootstrapped.add(key)
-    const text = renderBootstrap(facts, runtime, taskHintOf(decision.messages))
-    return {
-      ...decision,
-      messages: [
-        ...decision.messages,
-        {
-          role: 'user',
-          source: { kind: 'eplan-bootstrap', form: 'snapshot' },
-          content: [{ type: 'text', text }],
-        },
-      ],
+    try {
+      const text = renderBootstrap(facts, runtime, taskHintOf(decision.messages))
+      return {
+        ...decision,
+        messages: [
+          ...decision.messages,
+          {
+            role: 'user',
+            source: { kind: 'eplan-bootstrap', form: 'snapshot' },
+            content: [{ type: 'text', text }],
+          },
+        ],
+      }
+    } catch (error) {
+      // 渲染自己崩了就放开占位，下一步还能再试。
+      bootstrapped.delete(key)
+      throw error
     }
   }, { prepend: true })
 }

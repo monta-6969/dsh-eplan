@@ -29,7 +29,7 @@ export function apply(ctx) {
       properties: {
         path: { type: 'string', description: '视频文件的绝对路径（mp4/mkv/mov 等 ffmpeg 能读的格式）。' },
         at: { type: 'number', description: '额外取这个时间点（秒）的一张整页图；只在需要看清某一刻时给。' },
-        maxImages: { type: 'integer', description: '阶段图最多几张，默认 6，上限 8（一步最多 8 张图；自动摘要那次只用 4 张，把额度留给符号图鉴）。' },
+        maxImages: { type: 'integer', description: '阶段图最多几张，默认 6，上限 8（每条回复最多 6 张新图，超出会被换成路径文字；发送时的自动摘要按录屏数平分额度）。' },
         language: { type: 'string', description: '语音语言提示，如 zh / en；不给就用 DSH 的默认设置。' },
       },
     },

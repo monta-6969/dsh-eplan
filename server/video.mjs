@@ -640,8 +640,16 @@ export async function digest(path, {
       extra.push({ t: shot.t, shot })
     }
 
-    const text = renderDigest({ meta, pages, speech: cached.speech, visibleDir, extra })
-    writeFileSync(join(outDir, 'digest.json'), JSON.stringify({ meta, segments, pages, loud: cached.loud, speech: cached.speech, extra }, null, 2), 'utf8')
+    // 上次转写整段失败（2026-11-30：引擎没就绪，三段录屏的讲解全丢）不能永久缓存：
+    // 有音轨且不是静音就重转一次，成功后把缓存里的 speech 换掉。
+    let speech = cached.speech
+    if (speech?.verdict === 'failed' && transcribe && meta.hasAudio && !cached.loud?.silent) {
+      speech = await transcribeSpeech(path, meta, outDir, cached.loud, transcribe) ?? speech
+      if (speech !== cached.speech) writeDigestCache(outDir, { ...cached, maxPages, segments, pages, speech })
+    }
+
+    const text = renderDigest({ meta, pages, speech, visibleDir, extra })
+    writeFileSync(join(outDir, 'digest.json'), JSON.stringify({ meta, segments, pages, loud: cached.loud, speech, extra }, null, 2), 'utf8')
     return {
       ok: true,
       key,
@@ -649,7 +657,7 @@ export async function digest(path, {
       segments,
       pages,
       loud: cached.loud,
-      speech: cached.speech,
+      speech,
       extra,
       text,
       workDir: outDir,
@@ -678,21 +686,7 @@ export async function digest(path, {
   const loud = await loudness(path, meta)
   let speech = { verdict: 'none', note: '这段录像没有音轨。', spans: [], transcript: [], totalSeconds: 0, coverage: 0, noiseDb: null }
   if (meta.hasAudio && !loud.silent) {
-    const audio = await extractAudio(path, meta, outDir)
-    if (audio) {
-      const detected = await speechSpans(audio.path, { maxVolume: loud.maxVolume })
-      const totalSeconds = round2(detected.spans.reduce((sum, span) => sum + (span.t1 - span.t0), 0))
-      const coverage = meta.duration > 0 ? round2(totalSeconds / meta.duration) : 0
-      let transcript = []
-      if (transcribe && detected.spans.length > 0 && totalSeconds >= 1) {
-        try {
-          transcript = await transcribe(detected.spans, audio.path)
-        } catch (error) {
-          transcript = detected.spans.map((span) => ({ ...span, text: '', error: error.message }))
-        }
-      }
-      speech = describeSpeech({ meta, loud, detected, transcript, totalSeconds, coverage })
-    }
+    speech = await transcribeSpeech(path, meta, outDir, loud, transcribe) ?? speech
   }
 
   const extra = []
@@ -708,6 +702,24 @@ export async function digest(path, {
 }
 
 const DIGEST_CACHE_VERSION = 2
+
+/** 有音轨时：切出响动片段 → 转写 → 汇总。抽不出音轨返回 null，调用方保留「没有音轨」。 */
+async function transcribeSpeech(path, meta, outDir, loud, transcribe) {
+  const audio = await extractAudio(path, meta, outDir)
+  if (!audio) return null
+  const detected = await speechSpans(audio.path, { maxVolume: loud.maxVolume })
+  const totalSeconds = round2(detected.spans.reduce((sum, span) => sum + (span.t1 - span.t0), 0))
+  const coverage = meta.duration > 0 ? round2(totalSeconds / meta.duration) : 0
+  let transcript = []
+  if (transcribe && detected.spans.length > 0 && totalSeconds >= 1) {
+    try {
+      transcript = await transcribe(detected.spans, audio.path)
+    } catch (error) {
+      transcript = detected.spans.map((span) => ({ ...span, text: '', error: error.message }))
+    }
+  }
+  return describeSpeech({ meta, loud, detected, transcript, totalSeconds, coverage })
+}
 
 function writeDigestCache(outDir, data) {
   try {

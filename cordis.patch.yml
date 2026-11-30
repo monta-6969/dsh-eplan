@@ -13,7 +13,7 @@
 #   command-goal / tool-goal —— /goal，以及模型自己判断「可以交付」并收尾
 #   experience-nudge —— 目标收尾时提醒写经验
 #   video-digest / video-tool —— 录屏发送时就换成摘要；video(path) 手动补看
-#   image-budget     —— 一步最多 8 张图，超额就地换成路径文字
+#   image-budget     —— 每条回复最多 6 张新图（服务端硬限制 8）：进入模型前与工具结果两处守，超额就地换成路径文字
 #   tool-subagent    —— 需要时起空上下文子代理对照参考图挑差异
 #   planning         —— /plan 与 exit_plan_mode
 #   compaction       —— 单条工具结果太长时裁剪（不是上下文压缩）
@@ -92,6 +92,8 @@
                 - `<eplan-bootstrap>` 是本机在开工前代你查好的环境事实（就绪状态、项目、当前页、页清单、手上有什么工具和技能）。已经查过的东西不要重复查 —— 不要再自己跑一遍 focus、brief 或环境查询来确认它。
                 - 视频摘要那条消息带「画面阶段」和「讲解原文」，是录屏被预先切分好的结果。阶段图代表的是那一刻的整页画面，不是拼图。摘要里已经有的信息不要靠反复抽帧去补；确实需要某一秒的整页图时，用 `video({path, at:秒})` 取那一张。
                 - 摘要写「讲解：无」表示这段视频没有可用的语音转写，只看图，不要去找声音。
+                - 摘要写「没有附阶段图」表示这一段的图因本轮图片额度没附上：各阶段的整页图在摘要给出的原图目录里（stage-XX.png），需要哪张就用 read_image 打开哪张。
+                - 每条回复最多带 6 张新图（模型线路的硬限制），超出的会被换成「原图已另存为 路径」的一行文字；看到这种文字就按需用 read_image 单独看，不要重复取图。
                 - 技能目录里的条目是**可加载的说明**，不是当前任务的要求；只有你确实需要那类知识时才 `skill(name)` 加载。
           # 2) EPLAN 能力全部来自 MCP，serverName 固定为 eplan。
           #    不写成静态的 dsh-mcp-client 行：它要两个绝对路径（解释器、server.mjs），
@@ -136,7 +138,9 @@
             name: 'dsh-eplan/preset/video-digest.js'
           - id: video-tool
             name: 'dsh-eplan/preset/video-tool.js'
-          # 10b) 一步最多 8 张图是模型线路的硬限制：超额就地换成路径文字，别让整轮 400。
+          # 10b) 模型线路每条回复最多 8 张新图（最后一条 assistant 之后）是硬限制：
+          #      进入模型前就把摘要/附件里超出的图换成路径文字，工具结果那条路继续数，别让整轮 400。
+          #      2026-11-30 session-73adbb3e：三段录屏各 4 张 = 12 张，整轮 INVALID_REQUEST。
           - id: image-budget
             name: 'dsh-eplan/preset/image-budget.js'
           # 11) 审查子代理：需要时用一个空上下文子代理对照参考图挑差异。

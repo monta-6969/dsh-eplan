@@ -100,5 +100,47 @@ const missing = { role: 'user', content: [{ type: 'text', text: '@C:\\nope\\miss
 const skipped = await ctx.preStep({ signal: undefined }, async () => ({ kind: 'enter', messages: [missing] }))
 check('路径不存在就跳过', skipped.messages?.[0] === missing)
 
+// 2026-11-30 session-73adbb3e：三段录屏各 4 张 = 12 张，服务端只收 8 张，整轮 400。
+// 现在平分 image-budget 的 6 张额度 → 2/2/2；用户原话不改。
+const { copyFileSync } = await import('node:fs')
+const clip2 = join(dir, '第二段.mp4')
+const clip3 = join(dir, '第三段.mp4')
+const clip4 = join(dir, '第四段.mp4')
+copyFileSync(clip, clip2)
+copyFileSync(clip, clip3)
+copyFileSync(clip, clip4)
+const threeText = `新建页，画 @${clip} @${clip2} @${clip3}`
+const three = await ctx.preStep(
+  { signal: undefined },
+  async () => ({ kind: 'enter', messages: [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: threeText }] }] }),
+)
+const digests = three.messages.filter((m) => m.source?.kind === 'video-digest')
+const digestImages = digests.reduce((sum, m) => sum + m.content.filter((b) => b.type === 'image').length, 0)
+const stageCounts = (digests[0]?.content ?? []).filter((b) => b.type === 'text').map((b) => (b.text.match(/第 \d+ 张图/g) ?? []).length)
+check('三段录屏合成一条摘要', digests.length === 1, `${digests.length} 条`)
+check('每段最多 2 张（6 张平分给 3 段），合计不超过 6', stageCounts.length === 3 && stageCounts.every((n) => n <= 2) && digestImages <= 6, `${stageCounts.join('/')} 张`)
+check('摘要消息记下了覆盖的三条路径', digests[0]?.source?.paths?.length === 3)
+check('三段时用户原话不改', three.messages[0].content[0].text === threeText)
+
+// 会话里已经有这几段的摘要（上一步注入的那条还在消息里）：再跑一遍不重复注入。
+const again = await ctx.preStep({ signal: undefined }, async () => ({ kind: 'enter', messages: three.messages }))
+check('已有摘要的录屏不再重复注入', again.messages.filter((m) => m.source?.kind === 'video-digest').length === 1,
+  `${again.messages.filter((m) => m.source?.kind === 'video-digest').length} 条`)
+
+// 额度被用户自己贴的 6 张图占满：新录屏只给文字，并说明图在哪。
+const full = await ctx.preStep(
+  { signal: undefined },
+  async () => ({
+    kind: 'enter',
+    messages: [{
+      role: 'user', source: { kind: 'user' },
+      content: [{ type: 'text', text: `@${clip4}` }, ...Array.from({ length: 6 }, (_, i) => ({ type: 'image', attachment: { attachmentId: `u${i}` } }))],
+    }],
+  }),
+)
+const textOnly = full.messages.find((m) => m.source?.kind === 'video-digest')
+check('额度占满时录屏只给文字', textOnly && textOnly.content.every((b) => b.type === 'text'))
+check('没附图时说明原图目录', textOnly?.content.some((b) => b.text?.includes('没有附阶段图') && b.text.includes('原图目录')))
+
 console.log(`\n全部通过：${pass}/${pass + fail}`)
 process.exit(fail === 0 ? 0 : 1)
