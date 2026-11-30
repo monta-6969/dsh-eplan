@@ -551,6 +551,13 @@ namespace EplanMcp.Bridge
             // page_open 的成败不能只看宿主有没有把动作执行掉 —— 得看界面到底切没切。
             // 等待放在这一层做：宿主跑在 EPLAN 主线程上，它 Sleep 会把界面锁死，
             // 标题永远刷不出来。桥接器是独立进程，睡多久都不影响 EPLAN。
+            //
+            // 窗口状态一律不动（2026-11-27 用户要求）：
+            //   切页只切「软件内的当前页」。不最大化、不置顶、不抢前台、不改尺寸位置。
+            //   以前的 Activate/SetWindowPos 那一套整个去掉了 —— 它会把用户正在看的
+            //   别的程序顶掉，并且把 EPLAN 拉到最大化，盖住整个屏幕。
+            //   渲染的正确比例不靠窗口，靠 EPLAN 自己的 GraphicPageEx：那条路径与窗口
+            //   是否可见、是否最大化完全无关（见 LookTool.cs 顶部注释）。
             if (op == "page_open")
             {
                 string pageName = result["page"].AsString(null);
@@ -558,16 +565,9 @@ namespace EplanMcp.Bridge
                 {
                     bool shown = WaitWindowTitle(pageName, 4000);
                     result.Set("visibleInTitle", shown);
-
-                    // 只有调用方**明确**要抢焦点时才把窗口提到前台（focus=true）。
-                    // 默认不抢：用户很可能正在看别的东西，EPLAN 突然蹦到最前面是最烦人的交互。
-                    // 换页本身（ExecuteAction 打开那一页）不受这个开关影响 —— 那是 page_open 的本职。
-                    bool focus = args["focus"].AsBool(false);
-                    if (focus)
-                    {
-                        IntPtr handle = FindEplanWindow();
-                        if (handle != IntPtr.Zero) Activate(handle);
-                    }
+                    // 只在 EPLAN 被最小化时还原，其它窗口状态一概不碰。
+                    RestoreIfMinimized(FindEplanWindow());
+                    result.Set("windowStateChanged", false);
                 }
             }
 
@@ -575,84 +575,32 @@ namespace EplanMcp.Bridge
         }
 
         [DllImport("user32.dll")]
-        private static extern bool SetForegroundWindow(IntPtr hWnd);
+        private static extern bool IsIconic(IntPtr hWnd);
 
         [DllImport("user32.dll")]
         private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
-        [DllImport("user32.dll")]
-        private static extern bool IsIconic(IntPtr hWnd);
-
-        [DllImport("user32.dll")]
-        private static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
-
-        [DllImport("user32.dll")]
-        private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter,
-            int X, int Y, int cx, int cy, uint uFlags);
-
         private const int SW_RESTORE = 9;
-        private const int SW_MAXIMIZE = 3;
-        private static readonly IntPtr HWND_TOP = IntPtr.Zero;
-        private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
-        private static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
-        private const uint SWP_NOSIZE = 0x0001;
-        private const uint SWP_NOMOVE = 0x0002;
-        private const uint SWP_SHOWWINDOW = 0x0040;
-
-        [DllImport("user32.dll")]
-        private static extern IntPtr GetForegroundWindow();
-
-        [DllImport("user32.dll")]
-        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, IntPtr ProcessId);
-
-        [DllImport("user32.dll")]
-        private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
-
-        [DllImport("user32.dll")]
-        private static extern bool BringWindowToTop(IntPtr hWnd);
-
-        [DllImport("kernel32.dll")]
-        private static extern uint GetCurrentThreadId();
 
         /// <summary>
-        /// 把 EPLAN 窗口提到最前。**只有调用方显式要焦点时才会走到这里。**
+        /// 窗口只在**最小化**时才还原 —— 因为最小化的窗口里看不到图纸，还原不等于抢焦点。
         ///
-        /// 光调 SetForegroundWindow 不够：桥接器是后台进程，Windows 的前台锁会直接拒绝，
-        /// 只闪一下任务栏。实测「临时置顶 + SwitchToThisWindow」在真机上也不生效
-        /// （调用返回成功，前台窗口还是浏览器）。
+        /// 除此之外一律不动窗口：不最大化（SW_MAXIMIZE 已经从这套代码里删掉了）、
+        /// 不置顶（HWND_TOPMOST）、不改尺寸位置（SetWindowPos）、不抢前台
+        /// （SetForegroundWindow / AttachThreadInput / BringWindowToTop 全部移除）。
         ///
-        /// 真正可靠的是 AttachThreadInput：把本线程接到**当前前台窗口所属线程**的输入队列上，
-        /// 这样两个线程共享前台状态，本线程的 SetForegroundWindow 就不再被拒。
-        /// 用完必须解除，否则会把两个线程的输入队列一直粘在一起（拖慢甚至卡住前台程序）。
+        /// 为什么这么严：用户明确要求「不要最大化，而是在软件内切换到最新在画的图纸页」，
+        /// 并且只在子代理派遣时才最后切一次。原来那一整套前台劫持会把用户正在用的
+        /// 其它程序顶掉，而渲染的正确比例本来就不依赖窗口大小 —— LookTool 走的是
+        /// EPLAN 自己的导出引擎，与窗口是否可见、是否最大化无关。
         /// </summary>
-        private static void Activate(IntPtr handle)
+        private static void RestoreIfMinimized(IntPtr handle)
         {
-            uint foregroundThread = 0;
-            uint currentThread = GetCurrentThreadId();
-            bool attached = false;
             try
             {
-                if (IsIconic(handle)) ShowWindow(handle, SW_RESTORE);
-
-                IntPtr foreground = GetForegroundWindow();
-                if (foreground != IntPtr.Zero)
-                {
-                    foregroundThread = GetWindowThreadProcessId(foreground, IntPtr.Zero);
-                    if (foregroundThread != 0 && foregroundThread != currentThread)
-                    {
-                        attached = AttachThreadInput(currentThread, foregroundThread, true);
-                    }
-                }
-
-                BringWindowToTop(handle);
-                SetForegroundWindow(handle);
-                SetWindowPos(handle, HWND_TOP, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE);
+                if (handle != IntPtr.Zero && IsIconic(handle)) ShowWindow(handle, SW_RESTORE);
             }
             catch { }
-            finally
-            {
-                if (attached) AttachThreadInput(currentThread, foregroundThread, false);
-            }
         }
 
         /// <summary>轮询 EPLAN 主窗口标题，直到里面出现目标页名或超时。</summary>

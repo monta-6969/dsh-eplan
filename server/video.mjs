@@ -785,25 +785,31 @@ function describeSpeech({ meta, loud, detected, transcript, totalSeconds, covera
   return { ...base, transcript: base.spans, verdict: 'transcribed', headline: null, note }
 }
 
-/** 模型看到的那段文字：结构固定，先说结论，再说图在哪。 */
+/**
+ * 摘要正文：只陈述事实（几段、每段什么时间、讲解说了什么、图在哪）。
+ *
+ * 写法约束：这里是**给用户看得到的内容**，不是写给模型的内心独白。
+ * 所以不出现「逐张给图」「不要再调 video()」「已预处理完毕」这类祈使句，
+ * 也不出现括号形式的操作提示 —— 那些属于系统提示词，不属于这条消息。
+ * 要看某一秒的图怎么办，写在 persona 里说明，不写在摘要里。
+ */
 export function renderDigest({ meta, pages, speech, visibleDir, extra = [] }) {
   const lines = []
-  lines.push('<video-digest>')
-  lines.push(`录屏 ${clock(meta.duration)} · ${meta.width}×${meta.height} · ${meta.fps ?? '?'} fps · ${pages.length} 段`)
+  lines.push(`录屏 ${clock(meta.duration)} · ${meta.width}×${meta.height} · ${meta.fps ?? '?'} fps · ${pages.length} 段画面`)
   if (speech.verdict === 'transcribed') {
-    lines.push(`讲解：${speech.transcript.filter((span) => span.text).length} 段，共 ${speech.totalSeconds} 秒（占 ${Math.round(speech.coverage * 100)}%）`)
+    lines.push(`讲解：${speech.transcript.filter((span) => span.text).length} 段，共 ${speech.totalSeconds} 秒，覆盖 ${Math.round(speech.coverage * 100)}%`)
   } else if (speech.headline) {
-    lines.push(`讲解：${speech.headline}——${speech.note ?? ''}`)
+    lines.push(`讲解：${speech.headline}${speech.note ? ` —— ${speech.note}` : ''}`)
   } else {
     lines.push(`讲解：${speech.note ?? '未知'}`)
   }
   lines.push('')
-  lines.push('画面阶段（逐张给图，不拼图；每张是该阶段最稳的一帧，靠后取，越往后越接近成品）：')
+  lines.push('画面阶段：')
   for (const page of pages) {
-    lines.push(`  ${page.index}) ${clock(page.t0)}–${clock(page.t1)}（${page.seconds}s）第 ${page.index} 张图 @ ${clock(page.shotAt)}`)
+    lines.push(`  ${page.index}. ${clock(page.t0)}–${clock(page.t1)}，${page.seconds} 秒，代表帧在 ${clock(page.shotAt)}（第 ${page.index} 张图）`)
   }
   if (extra.length > 0) {
-    for (const item of extra) lines.push(`  指定时间点 ${clock(item.t)}：第 ${pages.length + 1} 张图`)
+    for (const item of extra) lines.push(`  指定时间点 ${clock(item.t)}（第 ${pages.length + 1} 张图）`)
   }
   if (speech.verdict === 'transcribed') {
     lines.push('')
@@ -814,9 +820,7 @@ export function renderDigest({ meta, pages, speech, visibleDir, extra = [] }) {
     }
   }
   lines.push('')
-  lines.push(`图片（可直接打开）：${visibleDir}`)
-  lines.push('已预处理完毕：不要再反复调 video() 抽帧、不要放大细节。要某一秒的整页图就 video({path, at:秒})——摘要已缓存，只回那一张图，几分之一秒。')
-  lines.push('</video-digest>')
+  lines.push(`原图目录：${visibleDir}`)
   return lines.join('\n')
 }
 

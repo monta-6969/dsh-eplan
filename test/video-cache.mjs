@@ -53,7 +53,7 @@ try {
   check('第一次是冷启动', cold.out.cached === false)
   check('冷启动切出了阶段', cold.out.pages.length > 0, `pages=${cold.out.pages.length}`)
   check('冷启动留下缓存文件', cacheFile(workRoot) !== null)
-  check('摘要正文非空', typeof cold.out.text === 'string' && cold.out.text.includes('<video-digest>'))
+  check('摘要正文非空', typeof cold.out.text === 'string' && cold.out.text.includes('画面阶段'))
 
   const warm = await timed({})
   check('第二次命中缓存', warm.out.cached === true)

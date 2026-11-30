@@ -4,8 +4,17 @@
 //   实测 248 s 录屏，模型拿到的是「文件句柄 + 一个 video(path) 工具」，于是一路
 //   调 video、抽帧、放大、再抽帧 —— 26 步 0 页。用户要求：第一次输入就该是切分好的内容。
 //
-// 机制：监听 agent/pre-step（瀑布），在把消息交给模型之前，把 content 里的 file 块
-// （视频附件）换成 [摘要文字 + 每个阶段一张图]。用户原来打的字保持原样。
+// 机制：监听 agent/pre-step（瀑布），在把消息交给模型之前，把 content 里的视频
+// （file 附件块，或文本里 @ 出来的路径）换成 [摘要文字 + 每个阶段一张图]。
+// 用户原来打的字保持原样。
+//
+// 注入形态（2026-11-27 改）：
+//   以前把摘要文字塞进**用户消息**的 content，等于替用户说话，模型会把它当用户命令，
+//   用户也会看到「画面阶段（逐张给图，不拼图）」「已预处理完毕：不要再反复调 video()」
+//   这种写给模型的括号注释。现在拆成两半：
+//     * 图 + 一句话的位置说明 → 单独一条 source.kind = 'video-digest' 的消息；
+//     * 面向模型的操作提示 → 系统提示词里的固定段落（见 persona），不进对话流。
+//   用户原消息一个字都不改。
 //
 // 分工：
 //   server/video.mjs   —— 只算事实：探测、切阶段、取图、量响度、切语音片段
@@ -17,7 +26,7 @@ import { digest as analyzeDigest, decodeWav, encodeWav } from '../server/video.m
 export const name = 'video-digest'
 
 const VIDEO_EXTENSIONS = new Set(['.mp4', '.mkv', '.mov', '.avi', '.wmv', '.flv', '.webm', '.m4v', '.mpg', '.mpeg', '.ts'])
-// 一步最多 8 张新图（服务端硬限制）；focus 的符号图鉴占 4 张，这里留 4 张。
+// 一步最多 8 张新图（服务端硬限制）；开工注入与环境一起进入的那一轮留足余量。
 const DEFAULT_MAX_IMAGES = 4
 
 /** 附件名是不是视频。file 块只有 name / bytes / sha256，没有 mediaType。 */
@@ -56,7 +65,6 @@ export function videoPathsInText(text) {
   }
   return found
 }
-
 
 /**
  * 逐段转写。失败必须带出原因 —— 旧的实现把 error 丢掉，只留空字符串，
@@ -154,10 +162,7 @@ export async function buildDigest(ctx, path, { at = null, maxImages = DEFAULT_MA
     const shotAt = result.extra[0]
     blocks.push({
       type: 'text',
-      text:
-        `录屏 ${clockOf(result.meta.duration)} 的 ${clockOf(shotAt.t)} 那一帧（第 1 张图）。`
-        + '摘要已在上文给过，这次没有重新解码，也没有重发全文；'
-        + '要看下一帧就再传一个 at 秒数。',
+      text: `录屏 ${clockOf(result.meta.duration)} 的 ${clockOf(shotAt.t)} 这一帧。`,
     })
   } else {
     blocks.push({ type: 'text', text: result.text })
@@ -165,7 +170,7 @@ export async function buildDigest(ctx, path, { at = null, maxImages = DEFAULT_MA
   for (let index = 0; index < images.length; index += 1) {
     blocks.push({ type: 'image', attachment: images[index] })
   }
-  return { blocks, digest: result }
+  return { blocks, digest: result, frameOnly, meta: result.meta }
 }
 
 /** 秒 → m:ss；本地一份，别为了一个格式化去 import 整条管线。 */
@@ -174,7 +179,7 @@ function clockOf(seconds) {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`
 }
 
-/** 摘要失败时给模型的一句话：路径留着，它还能自己试一次。 */
+/** 摘要失败时的一句话：路径留着，模型还能自己试一次。 */
 function failureBlocks(path, error) {
   return [{
     type: 'text',
@@ -198,66 +203,63 @@ async function digestForPath(ctx, path, { cache, signal }) {
   return entry
 }
 
-/** 把一条用户消息里的视频附件换成摘要块；没有视频就原样返回 null。 */
-async function replaceVideoBlocks(ctx, message, { cache, signal }) {
+/**
+ * 一条用户消息 → { userMessage, digestMessage }。
+ *
+ * userMessage 只删掉「视频附件块」和「@ 路径那段纯文本里的路径本身」，
+ * 用户打的其它字一律原样保留；摘要单独成一条消息，不再顶替用户说话。
+ */
+async function splitMessage(ctx, message, { cache, signal }) {
   let changed = false
-  const content = []
+  const kept = []
+  const digestContent = []
+
   for (const block of message.content) {
-    if (block.type !== 'file' || !isVideoName(block.attachment?.name)) {
-      content.push(block)
+    // ① file 附件块：视频
+    if (block.type === 'file' && isVideoName(block.attachment?.name)) {
+      const id = String(block.attachment.attachmentId ?? block.attachment.name)
+      let entry = cache.get(id)
+      if (!entry) {
+        const path = ctx.get('attachments')?.fileHostPath?.(block.attachment)
+        if (!path) {
+          digestContent.push({ type: 'text', text: `[视频「${block.attachment.name}」已上传，但当前环境拿不到可读路径，无法预处理。]` })
+          changed = true
+          continue
+        }
+        entry = await digestForPath(ctx, path, { cache, signal })
+        cache.set(id, entry)
+      }
+      digestContent.push(...entry.blocks)
+      changed = true
       continue
     }
-    const id = String(block.attachment.attachmentId ?? block.attachment.name)
-    let entry = cache.get(id)
-    if (!entry) {
-      const path = ctx.get('attachments')?.fileHostPath?.(block.attachment)
-      if (!path) {
-        content.push({ type: 'text', text: `[视频「${block.attachment.name}」已上传，但当前环境拿不到可读路径，无法预处理。]` })
+
+    // ② 文本块里 @ 出来的视频路径：保留用户原话，摘要另起一条
+    if (block.type === 'text' && !String(block.text ?? '').includes('<video-digest>')) {
+      const paths = videoPathsInText(block.text)
+        .map((raw) => (isAbsolute(raw) ? raw : resolve(raw)))
+        .filter((path) => existsSync(path))
+      if (paths.length > 0) {
+        for (const path of [...new Set(paths)]) {
+          const entry = await digestForPath(ctx, path, { cache, signal })
+          digestContent.push(...entry.blocks)
+        }
         changed = true
-        continue
       }
-      entry = await digestForPath(ctx, path, { cache, signal })
-      cache.set(id, entry)
     }
-    for (const item of entry.blocks) content.push(item)
-    changed = true
-  }
-  return changed ? { ...message, content } : null
-}
 
-/**
- * 文本里 @ 到的视频路径：摘要接在该段文字后面，用户原话保持不动。
- * 已经带过摘要的消息不重复处理（幂等）。
- */
-async function expandPathMentions(ctx, message, { cache, signal }) {
-  if (!Array.isArray(message.content)) return null
-  const already = message.content.some((block) => block.type === 'text' && String(block.text ?? '').includes('<video-digest>'))
-  if (already) return null
-
-  const targets = []
-  for (const block of message.content) {
-    if (block.type !== 'text') continue
-    for (const raw of videoPathsInText(block.text)) {
-      const path = isAbsolute(raw) ? raw : resolve(raw)
-      if (!existsSync(path)) continue
-      if (!targets.includes(path)) targets.push(path)
-    }
+    kept.push(block)
   }
-  if (targets.length === 0) return null
 
-  const content = []
-  for (const block of message.content) {
-    content.push(block)
-    if (block.type !== 'text') continue
-    const here = videoPathsInText(block.text)
-      .map((raw) => (isAbsolute(raw) ? raw : resolve(raw)))
-      .filter((path) => existsSync(path))
-    for (const path of [...new Set(here)]) {
-      const entry = await digestForPath(ctx, path, { cache, signal })
-      for (const item of entry.blocks) content.push(item)
-    }
+  if (!changed) return null
+  return {
+    userMessage: kept.some((block) => block.type === 'text' && String(block.text ?? '').trim().length > 0) || kept.length > 0
+      ? { ...message, content: kept }
+      : null,
+    digestMessage: digestContent.length > 0
+      ? { role: 'user', source: { kind: 'video-digest', form: 'snapshot' }, content: digestContent }
+      : null,
   }
-  return { ...message, content }
 }
 
 export function apply(ctx) {
@@ -268,20 +270,17 @@ export function apply(ctx) {
     let touched = false
     const messages = []
     for (const message of decision.messages) {
-      if (message.role !== 'user') {
+      // 只看真正的用户输入；摘要自己那条、系统提醒、技能注入一律不碰。
+      const isDirect = message.role === 'user' && (message.source?.kind === 'user' || message.source?.kind === undefined)
+      if (!isDirect) {
         messages.push(message)
         continue
       }
       try {
-        const replaced = await replaceVideoBlocks(ctx, message, { cache, signal: payload.signal })
-        if (replaced) {
-          messages.push(replaced)
-          touched = true
-          continue
-        }
-        const expanded = await expandPathMentions(ctx, message, { cache, signal: payload.signal })
-        if (expanded) {
-          messages.push(expanded)
+        const split = await splitMessage(ctx, message, { cache, signal: payload.signal })
+        if (split) {
+          if (split.userMessage) messages.push(split.userMessage)
+          if (split.digestMessage) messages.push(split.digestMessage)
           touched = true
           continue
         }

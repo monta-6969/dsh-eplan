@@ -65,16 +65,27 @@ const userText = `@${clip} 照这个画`
 const message = { role: 'user', content: [{ type: 'text', text: userText }] }
 const decision = await ctx.preStep({ signal: undefined }, async () => ({ kind: 'enter', messages: [message] }))
 
-const blocks = decision.messages?.[0]?.content ?? []
-const texts = blocks.filter((b) => b.type === 'text').map((b) => b.text)
-const images = blocks.filter((b) => b.type === 'image')
-check('用户原话还在', texts[0] === userText)
-check('自动接上了摘要', texts.some((t) => t.includes('<video-digest>')))
+// 2026-11-27 起摘要不再塞进用户消息里冒充用户说话：用户原话一条、摘要单独一条。
+// 断言跟着改成「两条消息」的形状，同时守住「用户原话一个字节都没变」。
+const userBlocks = decision.messages?.[0]?.content ?? []
+const userTexts = userBlocks.filter((b) => b.type === 'text').map((b) => b.text)
+const digestMessage = decision.messages?.find((m) => m.source?.kind === 'video-digest')
+const digestBlocks = digestMessage?.content ?? []
+const texts = digestBlocks.filter((b) => b.type === 'text').map((b) => b.text)
+const images = digestBlocks.filter((b) => b.type === 'image')
+
+check('用户原话还在且未改一个字节', userTexts.length === 1 && userTexts[0] === userText)
+check('摘要单独成一条消息（不冒充用户）', Boolean(digestMessage), digestMessage?.source?.kind ?? '(没有)')
+check('摘要消息不是普通用户来源', digestMessage?.source?.kind !== 'user')
+check('用户消息里不再夹带摘要', !userTexts.some((t) => t.includes('画面阶段')))
+check('自动接上了摘要', texts.some((t) => t.includes('画面阶段')))
 check('摘要带阶段图', images.length >= 1, `${images.length} 张`)
 check('图是 JPEG（PNG 太大）', images.every((b) => b.attachment?.mediaType === 'image/jpeg'),
   JSON.stringify(images.map((b) => b.attachment?.mediaType)))
 check('阶段图不超过 4 张（给符号图鉴留额度）', images.length <= 4, `${images.length} 张`)
-check('摘要里写清了「不要自己抽帧」', texts.some((t) => t.includes('不要') && t.includes('video()')))
+// 摘要正文只陈述事实；「不要自己抽帧」这类指令属于系统提示词，不该出现在消息里。
+check('摘要不写面向模型的祈使句', !texts.some((t) => /不要|别再|已预处理/.test(t)))
+check('摘要不包 video-digest 标签', !texts.some((t) => t.includes('<video-digest>')))
 const big = images.map((b) => b.attachment?.bytes ?? 0)
 check('单张图不超过 400 KB', big.every((size) => size < 400 * 1024), JSON.stringify(big.map((n) => Math.round(n / 1024) + 'KB')))
 check('没有语音服务时写明原因', texts.some((t) => t.includes('语音转写') || t.includes('讲解：')))

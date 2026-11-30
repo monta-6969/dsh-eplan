@@ -31,16 +31,18 @@ export const inject = ['tools'];
  *
  * 下面三个是「可选 profile 插件」才提供的，精简 bundles / 关掉 primary runtime 时会消失，
  * 不能当作基线（审计 M3）：load_workspace_dependencies 由 dsh-web-app 门控在 desktop +
- * DSH_PRIMARY_RUNTIME；pwsh7_install / pwsh7_status 来自 profile bundle @local/dsh-win-pwsh7。
+ * DSH_PRIMARY_RUNTIME；pwsh7_install / pwsh7_status 来自 profile bundle dsh-win-pwsh7。
  * 它们在 DENY_OPTIONAL 里照样会被遮，缺了只打 info，不报红。
  */
 const DENY_REQUIRED = ['working_directory'];
 
 /** 可选遮掉：只列本 preset 不提供的名字；preset 自己注册的 read / read_image /
- *  ask_user_question / goal_* / subagent / video / MCP 工具不要列，否则会被一起遮掉。
+ *  ask_user_question / goal_* / subagent / video / handbook / MCP 工具不要列，否则会被一起遮掉。
+ *  ⚠ `skill` 也不在 DENY 里：skill-docs.js 把绘图技能注册在本作用域，
+ *  遮掉 skill 工具就等于把按需加载技能的唯一入口关掉。
  *  bili 异步注册，没装或还没注册上都不算错。compress 不在里面，保留。 */
 const DENY_OPTIONAL = [
-  'edit', 'write', 'glob', 'grep', 'pwsh', 'skill', 'workflow',
+  'edit', 'write', 'glob', 'grep', 'pwsh', 'workflow',
   'todo_write', 'present', 'plugin_manager',
   'schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit',
   'team_task_create', 'team_task_list', 'team_task_get', 'team_task_update',

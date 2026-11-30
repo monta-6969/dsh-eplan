@@ -10,7 +10,7 @@
 ```
 对话（DSH 预设「eplan绘图自动化」）
    ├─ 12 个 MCP 工具  → Node MCP 服务 → EplanBridge.exe → EPLAN 进程内宿主 DLL
-   └─ 1 个原生工具  video（录屏 → 原尺寸截图 + 讲解转写 + 步骤）
+   └─ 3 个预设工具  video / measure / handbook（不走 MCP）
 ```
 
 - 宿主 DLL 用 `csc.exe`（C# 5）编译，跑在 EPLAN 进程里，拿到完整 DataModel。
@@ -158,7 +158,7 @@ schema 也更省 token。合并只发生在 MCP 层，宿主 op 名一个没改�
 **一页 = 一次调用**：`page_create` 收 `layout`/`nodes`/`texts`，内部逐节点插。实测整页 557 ms，
 而逐件调用是 545 ms **加** N 次模型往返——贵的是往返，不是机器。
 
-**不抢焦点**：`reveal` 只出图不切页；`open_page` 的 `focus` 默认 `false`。
+**不抢焦点**：切页只切软件内的当前页，不最大化、不置顶、不抢前台；引擎出图与窗口状态无关。
 用户明确抱怨过"每次动作都抢窗口"。真正的修法是两处：桥接器去掉无条件 `Activate`，
 以及 `invokeWrite` 不再顺带开页。顺带发现 `AttachThreadInput` 才是唯一能真正把窗口提到前台的办法
 （临时置顶 + `SwitchToThisWindow` 实测无效）。
@@ -218,7 +218,7 @@ schema 也更省 token。合并只发生在 MCP 层，宿主 op 名一个没改�
 
 ## 九、数字
 
-- 版本 0.11.1；包 60 文件 143.5 kB，**0 个 dll/exe**（编译产物不带，换机器现场编）。
+- 版本见 package.json；包内不带任何 dll/exe（换机器现场编）。
 - 端到端延迟（本机，不含模型往返）：`status` 121–144 ms、`pages` 37–129 ms、`look` 111–136 ms、`export` 638–968 ms、整页 `page_create` 557 ms。
 - 录屏理解：2:20 视频 3.7–7.5 s（含 11 段中文转写）；4K 5:07 视频 21 s；SenseVoice 转写 45 倍实时。
 - 构建链：无 .NET SDK，纯 `csc.exe`（C# 5）；无 npm 重依赖，MCP SDK + pdfjs 两项。

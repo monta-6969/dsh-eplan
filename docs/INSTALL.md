@@ -20,7 +20,7 @@ dsh plugin --profile desktop add github:monta-6969/dsh-eplan
 node node_modules/dsh-eplan/setup.mjs      # 打印「全部就绪」即成功
 ```
 
-`setup.mjs` 依次做四件事：找 EPLAN（注册表 + 常见路径）、写
+`setup.mjs` 依次做五件事：找 EPLAN（注册表 + 常见路径）、查编译环境、写
 `%LOCALAPPDATA%\eplan-mcp\eplan.config.json`、在本机编译宿主 DLL 和桥接器 EXE、
 把引导脚本注册进 EPLAN 并跑一次环境总览自检。
 
@@ -48,7 +48,7 @@ node node_modules/dsh-eplan/test/smoke-all.mjs --write  # 再加上 dryRun 和�
 装包时 DSH 会自己写 profile，一般不用手动改。若是本地开发目录：
 
 1. profile 的 `package.json` 里加一行
-   `"dsh-eplan": "link:C:/Users/<你>/Desktop/工程自动化/插件/dsh-eplan/git"`
+   `"dsh-eplan": "link:C:/Users/<你>/Desktop/工程自动化/dsh插件/dsh-eplan/git"`
 2. 同文件 `dsh.profile.bundles` 数组里加上 `"dsh-eplan"`
 3. **重启 DSH**（`link:` 包只在启动时读）
 

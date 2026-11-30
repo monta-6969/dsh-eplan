@@ -840,27 +840,61 @@ async function invoke(op, args) {
 // 模型连这台机器之前踩过什么坑都看不到 —— 而经验库本来就不依赖 EPLAN。
 // 所以这里把不可达也当成一种可回答的状态，附带经验一起返回。
 /**
- * EPLAN 没通时的一段「照着做就行」。
+ * 「EPLAN 没就绪」时按**真实错误码**给下一步。
  *
- * 为什么值得单独写：2026-11-23 session-a18a4a7f 里 EPLAN 起不来，模型对着
- * status / brief 连调了 5 次、8 次（重复调用提醒都触发了两次），又自己去翻
- * EPLAN 安装目录、杀进程、重新 spawn，前后烧掉 25 次调用才把环境弄起来。
- * 根因不是它笨，是 status 只说「ready:false」—— 没说下一步该做什么、也没说
- * 「别重复调我」。
+ * 为什么必须按码分派：2026-11-27 session-0d24b269 里 brief 返回的阻塞原因是
+ * HOST_NOT_INSTALLED（EPLAN 里根本没注册宿主），nextSteps[0] 却一律是 launch。
+ * 模型照着去 launch，拉起一个本来就开着的 EPLAN，什么也没修好 —— 分支给错的代价
+ * 是一整轮调用加一次误判。真正的修法在注册宿主（setup.mjs），不在 launch。
+ *
+ * 每个码的首步都是「这件事只能这样做」，不是「再试一次」：
+ *   HOST_NOT_INSTALLED   注册宿主（要 EPLAN 开着，跑 setup.mjs）
+ *   EPLAN_NOT_RUNNING    拉起 EPLAN（launch）
+ *   BRIDGE_MISSING       桥接器没编译出来
+ *   EPLAN_BLOCKED_BY_DIALOG / EPLAN_TIMEOUT  等用户关掉对话框
+ *   NO_PROJECT           开项目
+ * 不认识/没给码时退回 launch —— 那是「EPLAN 没开」这个最常见原因的下一步。
  */
-function notReadyFields({ message, code, processes }) {
-  const steps = []
-  steps.push(
-    'workspace{action:"launch"} —— 用正确的工作目录拉起 EPLAN 并等 Remoting 挂起（最多 60 秒）。' +
-      '不要自己 spawn EPLAN.exe：工作目录不对它会 30~90 秒后静默退出，带 .elk 参数也不会加载项目。',
-  )
-  steps.push(
-    processes.length > 0
-      ? `本机已经有 ${processes.length} 个 EPLAN（pid ${processes.join('、')}）。如果只是想连现成的那个，等 30 秒再 status 一次；启动慢是常态。`
+const NOT_READY_STEPS = {
+  HOST_NOT_INSTALLED: () => [
+    'EPLAN 里还没有注册宿主：这一步只能由 setup 完成，**不是** launch 能解决的 —— 开着的 EPLAN 再拉一次还是同一个状态。',
+    '让用户在有 EPLAN 窗口的那台机器上跑一次 `node setup.mjs`（第 5 步「注册引导脚本」需要 EPLAN 正在运行）；跑完再 status 一次。',
+    '注册失败时 EPLAN 窗口上会报原因，让用户念给你听；不要自己去改 EPLAN 安装目录或杀进程重来。',
+  ],
+  EPLAN_NOT_RUNNING: (ctx) => [
+    'workspace{action:"launch"} —— 用正确的工作目录拉起 EPLAN 并等 Remoting 挂起（最多 60 秒）。'
+      + '不要自己 spawn EPLAN.exe：工作目录不对它会 30~90 秒后静默退出，带 .elk 参数也不会加载项目。',
+    ctx.processes.length > 0
+      ? `本机已经有 ${ctx.processes.length} 个 EPLAN（pid ${ctx.processes.join('、')}）。如果只是想连现成的那个，等 30 秒再 status 一次；启动慢是常态。`
       : '起完等 30~60 秒再 status 一次。',
-  )
-  steps.push('EPLAN 只有**加载了项目**才会让 API 返回 ready：不行就 workspace{action:"open_project", name:"<项目名>"}。')
-  steps.push('这三步都做过还不通，就别再调 status 了：用 workspace{action:"brief"} 看本机事实，或直接问用户 EPLAN 窗口上的报错。')
+    'EPLAN 只有**加载了项目**才会让 API 返回 ready：不行就 workspace{action:"open_project", name:"<项目名>"}。',
+  ],
+  BRIDGE_MISSING: () => [
+    '桥接器没编译出来：让用户跑一次 `node setup.mjs`（它会在本机重新编译宿主与桥接器）。'
+      + '不要自己写配置或去找 .exe —— 每台机器都必须现编，拷别人的会 MissingMethodException。',
+    '编完再 status 一次；仍然报缺就说明编译失败，让用户把 setup 的输出贴过来。',
+  ],
+  EPLAN_BLOCKED_BY_DIALOG: () => [
+    'EPLAN 被一个对话框压着，所有调用都会被挡回来：让用户切到 EPLAN 关掉它（或按 Esc），回一句再继续。',
+    '不要代用户点按钮，也不要连续重试 —— 框还在就一定会再被挡回来。',
+  ],
+  EPLAN_TIMEOUT: () => [
+    'EPLAN 主线程没回话：多半是弹着对话框或在跑长命令。让用户看一眼 EPLAN 窗口上有没有框，处理掉再说。',
+    '等用户回话后再 status 一次；不要连着重试，也不会自己好。',
+  ],
+  NO_PROJECT: () => [
+    'EPLAN 连着但没加载项目（API 只在项目加载后可用）：workspace{action:"open_project", name:"<项目名>"}。',
+    '不知道项目名就问用户，不要自己建一个新项目顶上。',
+  ],
+}
+
+/** 没给码或不认识的码 → launch 那一组（最常见的「EPLAN 没开」）。 */
+const DEFAULT_NOT_READY_CODE = 'EPLAN_NOT_RUNNING'
+
+function notReadyFields({ message, code, processes }) {
+  const list = Array.isArray(processes) ? processes : []
+  const key = NOT_READY_STEPS[code] ? code : DEFAULT_NOT_READY_CODE
+  const steps = NOT_READY_STEPS[key]({ processes: list })
   return {
     ready: false,
     blocked: true,
@@ -964,17 +998,17 @@ function decorateInstances(result) {
  *
  * 跟随（2026-11-23 用户要求「动手时自动在 EPLAN 打开并定位到当前绘图页」）：
  *   每次写成功后把那一页在 EPLAN 界面里打开（page_open），结果里带 follow 字段。
- *   以前故意不做，是因为会抢用户正在看的页；用户现在明确要这个行为，所以默认开，
- *   但**不抢窗口焦点**（focus=false），也不会因为跟随失败让这次写入失败。
+ *   **只切软件内的当前页**：不抢前台、不最大化、不改窗口尺寸位置（focus 永远 false，
+ *   2026-11-27 用户明确要求）。也不会因为跟随失败让这次写入失败。
  *   同一页在 2.5 秒内重复写只跟随一次；对话框挡着就记 blocked，不重试。
  */
-const followOpts = { enabled: true, focus: false, throttleMs: 2500 }
+const followOpts = { enabled: true, throttleMs: 2500 }
 let lastFollow = { page: null, at: 0 }
 
 /** 把一页在 EPLAN 界面里打开；任何失败都只记下来，不抛。 */
 async function openInEplan(page, project) {
   try {
-    const shown = await callBridge('page_open', { page, project, focus: followOpts.focus === true }, { timeoutMs: 20000 })
+    const shown = await callBridge('page_open', { page, project, focus: false }, { timeoutMs: 20000 })
     return { page, visibleInTitle: shown?.visibleInTitle !== false, at: new Date().toISOString() }
   } catch (error) {
     const code = String(error?.code ?? '')
@@ -1339,8 +1373,6 @@ function regTool(name, definition, handler) {
   return handle
 }
 
-const SKILL_ROOT = join(root, 'skills')
-
 /** 页名 → 页面尺寸（mm）。validate 的越界检查要用，从 pages 顺手缓存。 */
 const pageSizeCache = new Map()
 
@@ -1378,23 +1410,40 @@ const COMMON_SYMBOLS = [
   },
 ]
 
-/** 常用 action 的必填参数（实测报错里拿到的），放在 focus 返回里省掉试错。 */
+/**
+ * 每个模式的动作顺序：把「第一步做什么」写成一条可直接照抄的调用序列，
+ * 省掉模型自己试探参数（2026-11-27 那次会话第一步就猜了个不存在的 mode="draw"）。
+ *
+ * focus 的合法 mode 只有 page / edit / check / lib / all，这里再写一遍。
+ */
+const FOCUS_MODES = ['page', 'edit', 'check', 'lib', 'all']
+
 const ACTION_PARAMS = {
   page: [
-    'workspace.focus{mode} brief{} status{}',
-    'workspace.create_project{name} open_project{name|path} open_page{page} launch{project}',
-    'page_create{page,nodes[]} page_inspect{page} validate{page}',
-    'page_edit.box{page,from,to} insert_symbol{page,insert{symbol,at}} relabel{page,deviceTag}',
-    'symbol_catalog.search{filter} pins{symbols[]} visual{symbols[]}',
+    '1) workspace.present{page, wait:true} —— 先把当前绘图板呈现出来（切页 + 出图），这是第一步',
+    '2) page_create{page, nodes[], texts[], grid:4} —— 建新页；不要往已存在的页上叠加',
+    '3) page_edit.insert_symbol{page, insert{symbol, library, variant, at, deviceTag}} —— 按单元补元件',
+    '4) validate{page, expectDevices[]} —— 交付前跑一次',
+    '5) page_inspect{page, format:"image", width:2000} —— 出图核对',
+    'symbol_catalog.pins{symbols[]} 查引脚；symbol_catalog.search{filter} 查名字',
   ],
   edit: [
-    'workspace.focus{mode} brief{}',
-    'page_edit.box{page,from,to} insert_symbol{page,insert{symbol,at}}',
-    'page_edit.relabel{page,select{deviceTag},to} relocate{page,select{objectId},at}',
-    'page_edit.delete_placement{page,deviceTag} draw_graphics{page,draw[]}',
+    '1) workspace.present{page, wait:true} —— 先看清现在是什么样',
+    '2) page_edit.relabel{page, select{deviceTag}, to} / relocate{page, select{objectId}, at:[x,y]}',
+    '3) page_edit.insert_symbol{page, insert{symbol, at}} —— 只补一两个；整页请用 page_create',
+    '4) validate{page} —— 改完必须验一次',
   ],
-  check: ['validate{page} page_inspect{page} export{pages|page,kind}'],
-  lib: ['symbol_catalog.search{filter} visual{symbols[]} pins{symbols[]} lookup{symbol} annotate{symbol,concept}'],
+  check: [
+    '1) validate{page, expectDevices[]} —— 看 verdict 和 problems',
+    '2) page_inspect{page, format:"image", width:2000} —— 亲眼看图',
+    '3) export{kind:"png", pages:[page], theme:"light"} —— 要交付给别人时',
+  ],
+  lib: [
+    'symbol_catalog.search{filter, limit:200} —— 按名字查，中文概念直接查',
+    'symbol_catalog.pins{symbols[]} —— 查引脚相对坐标与朝向',
+    'symbol_catalog.visual{symbols[]} —— 一次把候选画出来用眼睛认',
+    'symbol_catalog.lookup{symbol} / annotate{symbol, concept} —— 查/写语义',
+  ],
 }
 
 function readSymbolUsage() {
@@ -1537,7 +1586,10 @@ const TOOL_MODES = {
   check: {
     title: '验收交付',
     tools: ['validate', 'page_inspect', 'export'],
-    skills: ['eplan-review', 'eplan-troubleshooting'],
+    // 排错不再是一篇技能：装机与错误码全部并进了 knowledge/KNOWLEDGE.md，
+    // 模型用 handbook(action="search") 按关键词命中一条。这里只列真正存在的技能
+    // （名字必须与 preset/skill-docs.js 的 SKILL_MANIFEST 一致，test/surface-offline.mjs 会验）。
+    skills: ['eplan-review'],
     budget: '2 次调用：validate（看 problems）→ page_inspect format=image（看图核对）→ 必要时 export。',
     rules: [
       '交付前必须有两样证据：validate 的 problems 清单，和一张渲染图。只有其中一样不算验收。',
@@ -1561,7 +1613,7 @@ const TOOL_MODES = {
 
 let currentMode = 'all'
 
-/** 生效当前模式：返回真正被启用/停用的工具名，以及该读的技能绝对路径。 */
+/** 生效当前模式：返回推荐工具、该读的技能名（与 preset/skill-docs.js 的清单一致）、规则与参数表。 */
 function applyFocus(mode) {
   const spec = mode === 'all' ? null : TOOL_MODES[mode]
   if (mode !== 'all' && spec === undefined) {
@@ -1595,7 +1647,7 @@ function applyFocus(mode) {
     alwaysAvailable: true,
   }
   if (spec !== null) {
-    payload.skills = spec.skills.map((name) => join(SKILL_ROOT, name, 'SKILL.md'))
+    payload.skills = spec.skills
     payload.budget = spec.budget
     payload.rules = spec.rules
     payload.params = ACTION_PARAMS[mode] ?? ACTION_PARAMS.page
@@ -1603,16 +1655,16 @@ function applyFocus(mode) {
   // 常驻热表：引脚几何直接给出来，省掉「先 pins 再插」的往返。
   payload.symbols = warmSymbols()
   // 图鉴：紧跟这段文字逐张发常用符号的样子（不是拼图）。
-  // 4 张：一步最多 8 张新图，视频摘要在同一步里还要占 4 张。
+  // 4 张：一步最多 8 张新图。
   const gallery = galleryKeys(4)
   if (gallery.length > 0) {
     payload.gallery = gallery
-    payload.galleryNote = '后面按 gallery 的顺序逐张给图（EPLAN 真渲染，暗色主题，红色是自动连接线）。'
+    payload.galleryNote = '按 gallery 的顺序，后面逐张是这几个常用符号的样子。'
   }
   payload.note =
-    '工具面固定在 12 个（disabled 永远为空，run_code 的 SDK 声明也不再随模式变化）：' +
-    'recommended 是这个模式最该先用的几个，其余照样能调，不用为了「换个模式」去切 focus。' +
-    '换模式用 workspace action="focus" mode=page|edit|check|lib|all。'
+    `工具一共 ${all.length} 个，全部可调（disabled 永远是空）。` +
+    `recommended 是这个模式最该先用的几个，其余照样能调。` +
+    `换模式：workspace action="focus" mode=${FOCUS_MODES.join('|')}。`
   return payload
 }
 
@@ -1775,9 +1827,13 @@ function startJob({ kind, key, page, project, run }) {
 async function presentOnce({ page, project, width, theme }) {
   // 关键差别是**不重试**：连发 5 次 open_page 会被同一个对话框全部挡回去，
   // 每次白烧一轮。被挡就把「让用户按 Esc」原样带回，图照样给。
+  //
+  // focus 永远 false（2026-11-27 用户要求）：present 只做「软件内切到这一页 + 出一张图」。
+  // 不把 EPLAN 窗口提到前台、不最大化、不改窗口尺寸 —— 渲染比例由 EPLAN 自己的
+  // GraphicPageEx 决定，与窗口状态无关，所以「静默全屏渲染」不需要动窗口。
   let opened
   try {
-    opened = await callBridge('page_open', { page, project, focus: true })
+    opened = await callBridge('page_open', { page, project, focus: false })
   } catch (error) {
     opened = {
       ok: false,
@@ -1799,7 +1855,9 @@ async function presentOnce({ page, project, width, theme }) {
     page,
     project,
     opened,
-    visible: opened?.visibleInTitle === true || opened?.focusRequested === true,
+    // 「呈现」= 软件内当前页已经切到这一页，且出了一张图。与窗口是否在前台无关。
+    visible: opened?.visibleInTitle === true,
+    windowStateChanged: false,
     ...(shot ? { imagePath: shot.imagePath, counts: shot.counts, theme, renderMs: shot.renderMs } : {}),
     ...(blocked ? { blocked: true } : {}),
     ...(blocked
@@ -1980,7 +2038,8 @@ regTool(
       '环境与项目。开工先 focus 选模式，再 brief 一次拿全环境（项目、页清单、当前页、锁定、台账）。\n' +
       'status 详细状态；list_pages 列页；launch 把 EPLAN 拉起来（工作目录/独占/等 Remoting 都处理好了，别自己 spawn EPLAN.exe）；\n' +
       'open/create_project 开建项目；\n' +
-      'open_page 切页（focus=true 才提窗口）；present 切页+提窗口+出图（wait:false 先回 jobId，再用 wait 取）；\n' +
+      'open_page 切页（只切软件内的当前页，不动窗口状态：不最大化、不置顶、不抢前台）；\n' +
+      'present 切页+出图（同上，不提窗口；wait:false 先回 jobId，再用 wait 取）；\n' +
       'follow 跟随：写入后自动在 EPLAN 打开那一页（默认开，throttleMs 节流）；\n' +
       'plan_get/plan_put 读写页台账；claim/release 占位防两个会话改同一页。',
     inputSchema: z.object({
@@ -2006,7 +2065,7 @@ regTool(
       mode: z
         .enum(['page', 'edit', 'check', 'lib', 'all'])
         .optional()
-        .describe('focus 的模式：page 画页（默认）/ edit 改页 / check 验收 / lib 查库 / all 全开'),
+        .describe('focus 的模式，只能是这五个之一：page 画页（默认）/ edit 改页 / check 验收 / lib 查库 / all 全开。没有别的取值'),
       project,
       page: z.string().optional().describe('页名，例如 "=MI/13"（present / claim 等用）'),
       jobId: z.string().optional().describe('wait 要等的 jobId（present/export wait:false 返回）'),
@@ -2209,15 +2268,16 @@ regTool(
       }
       case 'open_page':
         need(args, ['page'], 'open_page')
+        // focus 一律 false：切页只切软件内的当前页，不抢前台、不最大化。
+        // 参数仍然接受（老调用不报错），但传 true 不会改变任何窗口状态。
         return invoke('page_open', {
           page: args.page,
           project: args.project,
-          focus: (openOpts.focus ?? args.focus) === true,
+          focus: false,
         })
       case 'follow': {
         // 跟随开关：写成功后自动在 EPLAN 打开那一页。enabled=false 就完全不动界面。
         if (typeof args.enabled === 'boolean') followOpts.enabled = args.enabled
-        if (typeof args.focus === 'boolean') followOpts.focus = args.focus
         if (Number.isFinite(Number(args.throttleMs))) {
           followOpts.throttleMs = Math.min(Math.max(Number(args.throttleMs), 0), 30000)
         }
@@ -3229,7 +3289,7 @@ regTool(
       '看一页。format=image 出渲染图（与窗口是否可见无关），文字部分只回页名/图路径/计数；format=both 结构+图一起给。\n' +
       'structure 配 view 三档：summary（默认，计数/坐标范围/设备标识/几何问题，约 1~3 KB）、\n' +
       'list（一行一对象带坐标）、full（含引脚相对坐标，最全）。\n' +
-      '同参数且页面没变时返回 unchanged，不重复发全量。problems 每条都带 fix。',
+      '返回形状永远是同一套字段（rows / count / problems）；内容没变时只多一个 repeat:true 的提示，不会换成别的形状。problems 每条都带 fix。',
     inputSchema: z.object({
       format: z.enum(['structure', 'image', 'both']).describe('要结构、要图，还是都要'),
       project,
@@ -3246,7 +3306,7 @@ regTool(
       refresh: z
         .boolean()
         .optional()
-        .describe('同参数且页面没变时默认回 unchanged；要强制重发全量传 true'),
+        .describe('保留参数：内容没变时也总是回全量，这个开关现在只影响 digest 是否重算'),
       members: z
         .string()
         .optional()
@@ -3275,16 +3335,15 @@ regTool(
       const compacted = compactInspect(raw, { view, only: args.only, limit: args.limit })
       const key = `${args.project ?? ''}|${args.page}|${view}|${args.limit ?? ''}|${(args.only ?? []).join(',')}`
       const { repeat, digest: stamp } = inspectMemo.check(key, raw)
-      if (repeat && args.refresh !== true) {
-        return {
-          page: args.page,
-          view,
-          unchanged: true,
-          digest: stamp,
-          hint: '这页自上次查看后没有变化，所以没有重发内容。要强制重发全量传 refresh=true。',
-        }
+      // 重复调用照常回全量：以前这里回一个 {unchanged:true} 的**不同形状**，
+      // 调用方 `content[0].text` 里就没有 rows 了 —— 2026-11-27 session-6f4cd9cb
+      // 第 26 步正是这么炸的（Cannot read properties of undefined）。
+      // 现在只把「和上次一样」当一条提示加上去，形状永远一致。
+      return {
+        ...compacted,
+        digest: stamp,
+        ...(repeat ? { repeat: true, hint: '和上次查看相比内容没有变化；要节省上下文可以不再重复查这一页。' } : {}),
       }
-      return { ...compacted, digest: stamp }
     }
 
     if (args.format === 'structure') {

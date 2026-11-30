@@ -6,9 +6,27 @@
 
 模型看到的是 `mcp__eplan__<name>`。带 `*` 为必填。
 
-另有第 13 个工具 `video`，**不在 MCP 里**：它注册在预设作用域，参数只有
-`path*` / `maxFrames` / `maxSteps` / `language`，内部走 `server/video.mjs`（ffmpeg）+ DSH 的
-`speechToText` 服务，返回 `{ steps[], frames[] }` 与若干图片 block。见 README「另外两个原生工具」。
+`run_code` 是本 preset 唯一的直调工具，其余全部作为程序内 SDK 绑定出现。
+
+另有三个**不在 MCP 里**的预设作用域工具：
+
+| 工具 | 作用 | 归属 |
+|---|---|---|
+| `video` | 录屏 → 阶段 + 每阶段一张整页图 + 讲解文字。发送时已自动跑一次摘要，这个工具用于手动补看或取某一秒 | `preset/video-tool.js` |
+| `measure` | 把截图里的像素距离换算成毫米（calibrate / edges / grid） | `preset/video-tool.js` |
+| `handbook` | 经验手册检索：`search` 按关键词命中条目、`section` 取一条全文、`outline` 列全部标题 | `preset/knowledge-tool.js` |
+
+`handbook` 检索的是 `knowledge/KNOWLEDGE.md` —— 一份合并后的操作手册（28 条，每条带 `关键词:` 行）。
+它取代了原先分散在 `docs/LESSONS.md`、`docs/INSTALL.md`、`skills/eplan-setup/`、`skills/eplan-troubleshooting/`
+里的内容；那两份技能已并入手册，源文件归档在 `docs/merged-skills/`。
+
+`skills/` 下剩余的 5 篇（drawing / symbols / annotations / review / project）由 `preset/skill-docs.js`
+用 `ctx.skills.register()` 注册在**本预设作用域**，只有这个模式可见，不进入其它模式的技能目录。
+压缩（compaction）之后这些技能的正文会被自动重新注入一次，模型不会因为压缩而忘记画法。
+
+`workspace action="focus"` 返回的 `skills` 只能是这 5 个名字之一 —— 它按 `skill(name)` 原样交给模型。
+名字指到不存在的目录时加载会失败，模型却拿不到任何报错，所以 `test/surface-offline.mjs`
+会逐条核对 `TOOL_MODES[mode].skills ⊆ SKILL_MANIFEST`；新增技能必须两边一起改。
 
 | 工具 | 参数 | 宿主 op |
 |---|---|---|

@@ -62,8 +62,19 @@ await rpc('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clien
 const status = JSON.parse((await call('workspace', { action: 'status' })).text)
 check('status: ready=false', status.ready === false)
 check('status: blocked=true', status.blocked === true)
-check('status: 有 nextSteps', Array.isArray(status.nextSteps) && status.nextSteps.length >= 3, JSON.stringify(status.nextSteps))
-check('status: 第一条指向 launch', String(status.nextSteps?.[0] ?? '').includes('launch'))
+// 2026-11-27：nextSteps 改成按真实错误码分派了（BRIDGE_MISSING → 跑 setup.mjs，
+// 不再一律 launch）。步数也随码不同 —— BRIDGE_MISSING 只要两步就够（跑 setup、
+// 再 status），硬要求 3 步只会逼实现往数组里灌废话。
+check('status: 有 nextSteps', Array.isArray(status.nextSteps) && status.nextSteps.length >= 2, JSON.stringify(status.nextSteps))
+// 本测试造的是「桥接器路径不存在」，所以首步必须指向 setup，且不能是 launch ——
+// launch 修不好一个没编译出来的桥接器（这正是 session-0d24b269 里那一整轮误判）。
+check('status: 首步按错误码给（BRIDGE_MISSING → setup）',
+  String(status.nextSteps?.[0] ?? '').includes('setup'),
+  `nextSteps[0]=${JSON.stringify(status.nextSteps?.[0])}`)
+check('status: 桥接器缺失时不再误导去做 launch',
+  !String(status.nextSteps?.[0] ?? '').includes('launch'),
+  `nextSteps[0]=${JSON.stringify(status.nextSteps?.[0])}`)
+check('status: 带出真实错误码', typeof status.eplanCode === 'string' && status.eplanCode.length > 0, JSON.stringify(status.eplanCode))
 check('status: 明确说不要重复调', typeof status.doNotRetry === 'string' && status.doNotRetry.includes('不要重复调用'))
 
 const brief = JSON.parse((await call('workspace', { action: 'brief' })).text)

@@ -16,15 +16,15 @@ description: 用户说「新建一个大项目」时怎么拆：建项目、列�
    再正式建。项目默认落在 EPLAN 默认目录，不要自己拼路径。
 3. **写页清单**：每页一行：页名、主题、参考图、状态（todo / drawing / review / done）。
    清单落在项目台账（`workspace` 的 plan_* 动作，见下），不要只写在对话里。
-4. **逐页闭环**：认领一页 → 画 → `validate` → 渲染 → 审查子代理 → 修 → `present` → 标记 done。
+4. **逐页闭环**：认领一页 → 呈现 → 画 → `validate` → 渲染 → 审查 → 修 → 再呈现 → 标记 done。
    一页没闭环之前不要开下一页。
-5. **汇总呈现**：全部 done 后 `present` 第一页，并列出每页的页名/符号数/validate 结论。
+5. **汇总呈现**：全部 done 后 present 第一页，并列出每页的页名/符号数/validate 结论。
 
 ## 台账（多实例并行）
 
-- 位置：`%LOCALAPPDATA%\eplan-mcp\projects\<project>\plan.jsonl`（页清单）与 `lock.json`（页锁）。
+- 台账就是 `workspace` 的 `plan_get` / `plan_put` 与 `claim` / `release` 三对动作，不用去翻文件。
 - 写一页之前先 `claim` 那页；同一页被别的会话锁住时，等或换页，不要硬写。
-- EPLAN 桥本身有跨进程 mutex，调用会排队；台账解决的是「谁负责哪页」，不是并发写。
+- 桥本身有跨进程互斥，调用会排队；台账解决的是「谁负责哪页」，不是并发写。
 - 两个模式不要同时驱动 EPLAN；一次只让一个会话动一个项目。
 
 ## 页号与命名
