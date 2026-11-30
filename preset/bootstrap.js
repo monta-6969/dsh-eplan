@@ -137,6 +137,12 @@ function localFacts() {
 const BRIEF_TOOL = 'mcp__eplan__workspace'
 const BRIEF_TIMEOUT_MS = 15000
 const BRIEF_CALL_ID = 'eplan-bootstrap-brief'
+// 会话刚开时 MCP 客户端常常比第一步慢几百毫秒到几秒：注册表里暂时没有工具 ≠ 没挂上。
+// 2026-11-30 session-47fbd5bc / 73adbb3e：第一步就报 TOOL_NOT_REGISTERED，模型信以为真，
+// 转去翻工作区文件、盘符、安装目录找原因。先等一等再下结论。
+const MOUNT_WAIT_MS = 5000
+const MOUNT_POLL_MS = 400
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 /** 错误对象 → 一行能读的原因。 */
 function reasonOf(error) {
@@ -194,7 +200,7 @@ function parseBriefValue(result) {
  *   null  —— 插件这一侧探测不出来（没有 API、超时、返回无法解析）。这不代表 EPLAN 没就绪，
  *            渲染时会明说「未探测」，让模型照常调一次，绝不重演假阴性。
  */
-async function runtimeFacts(tools) {
+async function runtimeFacts(tools, { mountWaitMs = MOUNT_WAIT_MS } = {}) {
   const get = typeof tools?.get === 'function' ? (name) => tools.get(name) : null
   const execute = typeof tools?.execute === 'function' ? (input) => tools.execute(input) : null
   if (get === null || execute === null) {
@@ -213,11 +219,19 @@ async function runtimeFacts(tools) {
       reason: `插件没能探测：读工具注册表时抛错（${reasonOf(error)}）。这不代表 EPLAN 没就绪。`,
     }
   }
+  for (let waited = 0; (definition === undefined || definition === null) && waited < mountWaitMs; waited += MOUNT_POLL_MS) {
+    await sleep(MOUNT_POLL_MS)
+    try {
+      definition = get(BRIEF_TOOL)
+    } catch {
+      definition = null
+    }
+  }
   if (definition === undefined || definition === null) {
     return {
       ready: false,
       code: 'TOOL_NOT_REGISTERED',
-      reason: `EPLAN 工具这次没有挂上（注册表里没有 ${BRIEF_TOOL}，MCP 服务不可用），只能离线查符号与经验。`,
+      reason: `EPLAN 工具没有挂上（注册表里没有 ${BRIEF_TOOL}，等了 ${Math.round(mountWaitMs / 1000)} 秒，MCP 服务不可用），只能离线查符号与经验。`,
     }
   }
 
@@ -389,6 +403,12 @@ function renderBootstrap(facts, runtime, taskHint) {
   if (runtime?.ready === false) {
     lines.push(`- 没就绪的原因：${runtime?.message ?? runtime?.reason ?? '未知'}`)
     if (runtime?.code) lines.push(`- 错误码：${runtime.code}`)
+    if (runtime?.code === 'TOOL_NOT_REGISTERED') {
+      // 2026-11-30 session-47fbd5bc：就因为这一行「没挂上」，模型去读 AGENTS.md / README / 项目索引、
+      // 列盘符、翻安装目录。工具多半只是晚一步挂上：再调一次就知道，不值得侦察。
+      lines.push('  - 这多半只是会话刚开、MCP 还在连：直接再调一次 workspace({action:"brief"})，通了就照常干活；连着两次都不通才是 MCP 没起。')
+      lines.push('  - 不要为此翻工作区文件、盘符、安装目录或 README：EPLAN 的状态只从 EPLAN 工具和 handbook 来。')
+    }
     if (Array.isArray(runtime?.nextSteps)) {
       for (const step of runtime.nextSteps.slice(0, 4)) lines.push(`  - ${step}`)
     }
@@ -424,6 +444,7 @@ function renderBootstrap(facts, runtime, taskHint) {
   // 又不敢读源码，只好传空参数试探（8 次报错里 5 次是这个原因）。现在分成两件事讲清楚：
   // 「查环境」不许读源码，「查参数 schema」鼓励读源码。
   lines.push('- 不要读源码查环境：就绪状态、项目、页、符号库上面都给了，翻代码只会更慢。')
+  lines.push('- 不要翻工作区里的文件找 EPLAN 的信息：AGENTS.md / README / 规范 / 索引 / 别的项目的目录都不是来源。要找项目只看 brief 给的项目目录及其上一级，找不到就问用户要路径，不要全盘搜 .elk。')
   if (facts.serverSource) {
     lines.push(`- 但要知道某个工具接受哪些参数，先 handbook(action="search")；查不到就直接 read ${facts.serverSource} 里的 schema 定义 —— 那比传空参数试错快得多。`)
   } else {

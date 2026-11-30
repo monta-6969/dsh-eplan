@@ -78,7 +78,7 @@ function fakeTools({ registered = true, execute } = {}) {
 console.log('── 分支 1：工具不在注册表（MCP 真的没挂上）──────────────────────')
 {
   const { tools, seen } = fakeTools({ registered: false })
-  const runtime = await runtimeFacts(tools)
+  const runtime = await runtimeFacts(tools, { mountWaitMs: 0 })
   console.log(`  ready=${JSON.stringify(runtime.ready)} code=${runtime.code}`)
   console.log(`  reason=${runtime.reason}`)
   check('查的是真实注册名 mcp__eplan__workspace', seen.get[0] === 'mcp__eplan__workspace', seen.get[0])
@@ -88,6 +88,26 @@ console.log('── 分支 1：工具不在注册表（MCP 真的没挂上）─
   const text = renderBootstrap(facts, runtime, null)
   check('文本明说工具没挂上', text.includes('没有挂上'), '')
   check('文本里 EPLAN 就绪为「否」', /EPLAN 就绪：否/.test(text), '')
+  // 2026-11-30 session-47fbd5bc：就因为「没挂上」三个字，模型去读 AGENTS.md / README / 项目索引、列盘符。
+  check('没挂上时明说先再调一次 brief', text.includes('再调一次 workspace'), '')
+  check('没挂上时禁止翻工作区/盘符/安装目录', text.includes('不要为此翻工作区文件'), '')
+}
+
+console.log('\n── 分支 1b：工具晚一步才挂上（会话刚开的常见现象）──────────────────')
+{
+  let gets = 0
+  const { tools } = fakeTools({ execute: async () => batch(successResult(REAL_BRIEF)) })
+  const realGet = tools.get
+  tools.get = (name) => {
+    gets += 1
+    return gets <= 3 ? undefined : realGet(name)
+  }
+  const runtime = await runtimeFacts(tools, { mountWaitMs: 2000 })
+  check('晚挂上时等一等就探到了', runtime.ready === true, `${runtime.ready}（get ${gets} 次）`)
+  check('晚挂上时不报 TOOL_NOT_REGISTERED', runtime.code !== 'TOOL_NOT_REGISTERED', String(runtime.code))
+  const ready = renderBootstrap(facts, runtime, null)
+  check('就绪时不出现「没有挂上」（工具明明挂上了）', !ready.includes('没有挂上'), '')
+  check('就绪时也写明不翻工作区文件', ready.includes('不要翻工作区里的文件'), '')
 }
 
 console.log('\n── 分支 2：工具在注册表里，但调用报错 ─────────────────────────')
