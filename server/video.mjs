@@ -751,6 +751,23 @@ function readDigestCache(outDir, maxEdge, frameQuality) {
   return data
 }
 
+/**
+ * 语音失败原因 → 给用户和模型看的一句话。
+ *
+ * 2026-11-30：本机 DSH 装包缺了 `sherpa-onnx-win-x64` 那几个原生文件，每次录屏摘要都写
+ * 「讲解：失败 —— Speech worker exited before readiness: Could not find sherpa-onnx-node ...」，
+ * 后面还跟五行 candidate 路径。这条路与本插件无关，但摘要里的样子像是插件坏了：
+ * 模型会去修环境、找别的转写工具，用户会以为录屏功能不可用。所以把这一种单独认出来，
+ * 说清「图照常看、按图照画」，并给出真正的修法（重装 DSH）。
+ */
+function explainSpeechFailure(note) {
+  const raw = String(note ?? '')
+  if (!/Could not find sherpa-onnx-node/i.test(raw)) return raw
+  return '本机 DSH 的语音组件缺文件（sherpa-onnx-node 没装上），这段录屏没有讲解文字；'
+    + '画面和阶段图都是好的，照图里看到的画就行，不用修环境、也不用去找别的转写工具。'
+    + '要恢复讲解只能覆盖安装/重装 DeepSeek Harness。'
+}
+
 /** 判定「讲解」属于哪一种状态，并把原因写清楚 —— 空字符串绝不许悄悄过去。 */
 function describeSpeech({ meta, loud, detected, transcript, totalSeconds, coverage }) {
   const base = {
@@ -783,8 +800,7 @@ function describeSpeech({ meta, loud, detected, transcript, totalSeconds, covera
   const spoken = base.spans.filter((span) => span.text && !span.error)
   if (errors.length > 0 && spoken.length === 0) {
     return { ...base, transcript: base.spans, verdict: 'failed', headline: '失败', note: errors[0].error }
-  }
-  if (spoken.length === 0) {
+  }  if (spoken.length === 0) {
     return {
       ...base,
       transcript: base.spans,
@@ -811,7 +827,7 @@ export function renderDigest({ meta, pages, speech, visibleDir, extra = [] }) {
   if (speech.verdict === 'transcribed') {
     lines.push(`讲解：${speech.transcript.filter((span) => span.text).length} 段，共 ${speech.totalSeconds} 秒，覆盖 ${Math.round(speech.coverage * 100)}%`)
   } else if (speech.headline) {
-    lines.push(`讲解：${speech.headline}${speech.note ? ` —— ${speech.note}` : ''}`)
+    lines.push(`讲解：${speech.headline}${speech.note ? ` —— ${explainSpeechFailure(speech.note)}` : ''}`)
   } else {
     lines.push(`讲解：${speech.note ?? '未知'}`)
   }

@@ -318,6 +318,25 @@ console.log('\n── 指引 2：符号库归属，不再有「默认符号库�
   check('配置都读不到时仍给出 SPECIAL 提示', empty.includes('SPECIAL'), '')
 }
 
+console.log('\n── 指引 3：缺页就建页，不许去找「现成的替身」────────────────────')
+{
+  // 2026-11-30 session-47fbd5bc：用户要 JQR2623，本机只有别的项目。模型不建页，
+  // 而是列盘符、全盘搜 .elk、翻回收站 $I/$R、扒 .edb 里的导出图，想找一份现成的照着抄。
+  const text = renderBootstrap(facts, { ready: true, visiblePage: '=A/1', locks: [] }, null)
+  const line = text.split('\n').find((row) => row.includes('不要去找替代品')) ?? ''
+  console.log(`  ${line.trim()}`)
+  check('就绪时也写明「缺页就建页，不找替身」', line.length > 0, '')
+  check('点名不要列盘符', line.includes('盘符'), '')
+  check('点名不要全盘搜 .elk', line.includes('.elk'), '')
+  check('点名不要翻回收站', line.includes('回收站'), '')
+  check('给出正确动作 page_create', line.includes('page_create'), '')
+  // 未就绪 / 未探测分支也不能漏：那时候更容易去找「现成的」。
+  const down = renderBootstrap(facts, { ready: false, message: 'x', code: 'EPLAN_NOT_RUNNING' }, null)
+  check('未就绪分支也带着这条', down.includes('不要去找替代品'), '')
+  const unknown = renderBootstrap(facts, { ready: null, reason: '没探到' }, null)
+  check('未探测分支也带着这条', unknown.includes('不要去找替代品'), '')
+}
+
 console.log('\n── 导出面：__testing 一个都不能少 ────────────────────────────')
 {
   const expected = ['renderBootstrap', 'localFacts', 'taskHintOf', 'runtimeFacts', 'renderLocks']

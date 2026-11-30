@@ -65,6 +65,35 @@ check('摘要不写面向模型的祈使句', !/不要|别再|已预处理|逐�
 check('摘要不包 video-digest 标签', !rendered.includes('<video-digest>') && !rendered.includes('</video-digest>'))
 check('摘要给出原图目录', rendered.includes('原图目录') && rendered.includes('C:\\tmp'))
 
+// ── 语音失败的一句话：不许把 DSH 缺件的英文堆栈甩给用户/模型 ──────────────
+// 2026-11-30：本机 DSH 装包缺 sherpa-onnx-win-x64 的原生文件，摘要里连着五行
+// candidate 路径，看着像本插件坏了 —— 模型去修环境、用户以为录屏不可用。
+{
+  const raw = 'Speech worker exited before readiness: Could not find sherpa-onnx-node. Tried\n\n'
+    + '  ../build/Release/sherpa-onnx.node\n  ../build/Debug/sherpa-onnx.node\n'
+    + '  ./node_modules/sherpa-onnx-win-x64/sherpa-onnx.node\n  ../sherpa-onnx-win-x64/sherpa-onnx.node\n  ./sherpa-onnx.node'
+  const broken = renderDigest({
+    meta: { duration: 100, width: 1920, height: 1080, fps: 20 },
+    pages: [{ index: 1, t0: 0, t1: 100, seconds: 100, shotAt: 60, shot: { path: 'x.png', visiblePath: 'x.png' } }],
+    speech: { verdict: 'failed', headline: '失败', note: raw, transcript: [], totalSeconds: 0, coverage: 0 },
+    visibleDir: 'C:\\tmp',
+  })
+  console.log(`  ${broken.split('\n')[1]}`)
+  check('缺 sherpa 时改成中文一句话', broken.includes('语音组件缺文件'), '')
+  check('缺 sherpa 时不甩英文堆栈', !broken.includes('Could not find sherpa-onnx-node'), '')
+  check('缺 sherpa 时不列 candidate 路径', !broken.includes('sherpa-onnx.node'), '')
+  check('缺 sherpa 时说明照图照画', broken.includes('照图里看到的画就行'), '')
+  check('缺 sherpa 时仍列出阶段与代表帧', broken.includes('第 1 张图'), '')
+  // 别的语音失败原因原样保留，不许被这句改写吞掉。
+  const other = renderDigest({
+    meta: { duration: 100, width: 1920, height: 1080, fps: 20 },
+    pages: [{ index: 1, t0: 0, t1: 100, seconds: 100, shotAt: 60, shot: { path: 'x.png', visiblePath: 'x.png' } }],
+    speech: { verdict: 'failed', headline: '失败', note: '部分片段转写失败（1/3）。', transcript: [], totalSeconds: 0, coverage: 0 },
+    visibleDir: 'C:\\tmp',
+  })
+  check('别的失败原因原样写出来', other.includes('部分片段转写失败（1/3）'), '')
+}
+
 // ── 工具装配 ──────────────────────────────────────────────────────────────
 const VIDEO = pickVideo()
 if (!VIDEO) {

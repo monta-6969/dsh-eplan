@@ -445,6 +445,11 @@ function renderBootstrap(facts, runtime, taskHint) {
   // 「查环境」不许读源码，「查参数 schema」鼓励读源码。
   lines.push('- 不要读源码查环境：就绪状态、项目、页、符号库上面都给了，翻代码只会更慢。')
   lines.push('- 不要翻工作区里的文件找 EPLAN 的信息：AGENTS.md / README / 规范 / 索引 / 别的项目的目录都不是来源。要找项目只看 brief 给的项目目录及其上一级，找不到就问用户要路径，不要全盘搜 .elk。')
+  // 2026-11-30 session-47fbd5bc 第二轮：用户说「同时还出现了试图查找已有文件的偷懒行为」。
+  // 当时用户要 JQR2623，本机只有别的项目 —— 模型没有从零建，而是列盘符、全盘搜 .elk、
+  // 翻回收站 $I/$R 指针、扒 .edb 里的导出图，想找一份现成的照着抄，花了 3 分钟 0 张图。
+  // 缺页就是缺页：要么建页，要么问用户，不要去找现成的替身。
+  lines.push('- 用户要的页本机没有，就 page_create 建出来（或问用户要路径），不要去找替代品：不要列盘符、不要全盘搜 .elk / .edb、不要翻回收站、不要从别的项目的导出图里找「差不多的那一页」照着抄。')
   if (facts.serverSource) {
     lines.push(`- 但要知道某个工具接受哪些参数，先 handbook(action="search")；查不到就直接 read ${facts.serverSource} 里的 schema 定义 —— 那比传空参数试错快得多。`)
   } else {
@@ -486,9 +491,11 @@ function taskHintOf(messages) {
   if (/<video-digest>/.test(text)) videos.add('tag')
   if (videos.size > 0) {
     const count = videos.size
+    // 别把「一定讲解文字」说死：本机转写引擎可能没就绪（2026-11-30 实测），
+    // 摘要里那条会是「讲解：失败」，模型信了这句话就会去找声音、找别的转写工具。
     const what = count > 1
-      ? `用户发了 ${count} 段录屏，每段都附了摘要（阶段划分 + 部分阶段的整页图 + 讲解文字）；图片额度有限，有的阶段图可能没附上`
-      : '用户发了一段录屏，摘要已随消息附上（阶段 + 每阶段一张整页图 + 讲解文字）'
+      ? `用户发了 ${count} 段录屏，每段都附了摘要（阶段划分 + 部分阶段的整页图 + 讲解原文，讲解拿不到时摘要会写明原因）；图片额度有限，有的阶段图可能没附上`
+      : '用户发了一段录屏，摘要已随消息附上（阶段 + 每阶段一张整页图 + 讲解原文，讲解拿不到时摘要会写明原因）'
     return `${what}。先读摘要里的阶段与讲解，再动手。`
   }
   if (attachedImage || /\.(png|jpe?g|webp|bmp)\b/i.test(text)) {
