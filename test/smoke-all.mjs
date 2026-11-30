@@ -13,6 +13,10 @@ const here = path.dirname(fileURLToPath(import.meta.url))
 const serverPath = path.join(here, '..', 'server', 'server.mjs')
 const bundleRoot = path.join(here, '..')
 const withWrite = process.argv.includes('--write')
+// manual 的 path 是必填。要真验 PDF 那条链路就用 --pdf <文件> 传一份；
+// 不传时用一个不存在的路径，验的是「参数校验和错误码形状」，不是「有没有手册」。
+const pdfArgIndex = process.argv.indexOf('--pdf')
+const manualPdf = pdfArgIndex >= 0 ? process.argv[pdfArgIndex + 1] : null
 
 const child = spawn(process.execPath, [serverPath], { stdio: ['pipe', 'pipe', 'inherit'] })
 
@@ -67,9 +71,14 @@ async function call(name, args = {}) {
 
 const results = []
 
-// 读当前前台窗口的 pid。抢焦点是「用户能感觉到」的那一类 bug，
-// 但这个测试跑在后台进程里，光看 API 返回看不出来，只能问系统。
-function foregroundPid() {
+// 读当前前台窗口的 pid + 标题，外加 EPLAN 是否最小化。
+// 抢焦点是「用户能感觉到」的那一类 bug，但这个测试跑在后台进程里，
+// 光看 API 返回看不出来，只能问系统。
+//
+// 为什么要连 EPLAN 的窗口状态一起读：设计上切页只在 EPLAN **最小化**时还原它
+// （最小化的窗口里看不到图纸，还原不等于抢焦点），其它状态一概不动。
+// 只比前台 pid 的话，EPLAN 最小化时这条断言必然误报 —— 2026-11-30 真机上就是这样标的红。
+function foregroundProbe() {
   if (process.platform !== 'win32') return null
   try {
     const raw = execFileSync(
@@ -78,10 +87,16 @@ function foregroundPid() {
       { encoding: 'utf8', timeout: 20000 },
     )
     const parsed = JSON.parse(raw.trim())
-    return typeof parsed.pid === 'number' ? parsed.pid : null
+    if (typeof parsed.pid !== 'number') return null
+    return { pid: parsed.pid, eplanMinimized: parsed.eplanMinimized === true }
   } catch {
     return null
   }
+}
+
+/** 兼容旧名字：只要 pid。 */
+function foregroundPid() {
+  return foregroundProbe()?.pid ?? null
 }
 
 async function probe(label, name, args, { optional = false } = {}) {
@@ -186,33 +201,42 @@ if (withWrite) {
     page: firstPage,
     get: ['PAGE_COUNTER'],
   }, { optional: true })
-  await probe('manual.outline', 'manual', { action: 'outline' }, { optional: true })
+  // manual 的 path 是必填：不给就等于「没文件可看」，那不是链路断了，是这条探针没料。
+  // 以前这里不传 path，结果是每次 --write 都固定报一条 Input validation error，
+  // 看着像产品坏了 —— 其实只是测试自己少写了参数。
+  await probe('manual.outline', 'manual', { action: 'outline', path: manualPdf ?? '__no_such_pdf__' },
+    { optional: true })
   // open_page 放最后：它一旦卡住（EPLAN 会弹「硬件错误:存储器访问受阻」模态框把主线程锁死），
   // 后面的探针会跟着报「桥接器已退出」，看不出是谁真的坏了。
-  // open_page 不该抢焦点。取样只能包在一次调用外面，所以前后各读一次前台 pid。
-  const focusBefore = foregroundPid()
+  //
+  // open_page 不该抢焦点 —— 但**EPLAN 最小化是唯一的例外**：最小化的窗口里看不到图纸，
+  // 桥接器会还原它（不等于抢焦点）。所以要先记录最小化状态，只在「本来就没最小化」
+  // 时才断言前台 pid 不变；否则这条断言在最小化时会稳定误报。
+  const focusBefore = foregroundProbe()
   await probe(
     'workspace.open_page',
     'workspace',
     { action: 'open_page', page: firstPage ?? '=SMOKE/1' },
     { optional: true },
   )
-  const focusAfter = foregroundPid()
-  if (focusBefore != null && focusAfter != null) {
-    const same = focusBefore === focusAfter
+  const focusAfter = foregroundProbe()
+  if (focusBefore != null && focusAfter != null && !focusBefore.eplanMinimized) {
+    const same = focusBefore.pid === focusAfter.pid
     results.push({
       label: 'focus.unchanged',
       ok: same,
       optional: false,
       ms: 0,
-      brief: `前台 pid ${focusBefore} → ${focusAfter}`,
+      brief: `前台 pid ${focusBefore.pid} → ${focusAfter.pid}`,
     })
     console.log(
       same
-        ? `  ✓ ${'focus.unchanged'.padEnd(20)}         前台 pid 仍是 ${focusBefore}`
-        : `  ✗ ${'focus.unchanged'.padEnd(20)} 失败：前台 pid ${focusBefore} → ${focusAfter}` +
+        ? `  ✓ ${'focus.unchanged'.padEnd(20)}         前台 pid 仍是 ${focusBefore.pid}`
+        : `  ✗ ${'focus.unchanged'.padEnd(20)} 失败：前台 pid ${focusBefore.pid} → ${focusAfter.pid}` +
             '（若你当时正在切换窗口，这一项可能是误报，请无人值守地重跑一次）',
     )
+  } else if (focusBefore?.eplanMinimized) {
+    console.log(`  · ${'focus.unchanged'.padEnd(20)}         跳过：EPLAN 当时是最小化的，切页按设计会还原它`)
   }
 } else {
   console.log('\n（写入类工具已跳过；加 --write 一并检查）')
