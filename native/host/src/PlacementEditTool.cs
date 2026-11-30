@@ -135,11 +135,19 @@ namespace EplanMcpHost
             if (matches.Count == 0)
                 throw new HostException("OBJECT_NOT_FOUND",
                     "页「" + page.Name + "」上没找到匹配的对象：" + Json.Write(selector) +
-                    "。先用 page_inspect view=\"list\" 看 objectId / deviceTag。");
+                    "。先用 page_inspect view=\"list\" 看 rows[].id / rows[].tag，" +
+                    "或者干脆 page_inspect format=\"structure\" view=\"summary\" 看 deviceTags。" +
+                    "注意 deviceTag 必须和页上真实值一模一样（连接点写成 \"-U16:I0.0\"，不是 \"-U16\"）。");
             if (matches.Count > 1)
+            {
+                // 2026-11-30 session-47fbd5bc：只说「请给更具体的 objectId」没用 ——
+                // 模型手上的 objectId 就那一个值，重试一次还是同样的报错（实测连撞两次）。
+                // 把命中的对象连同各自的 objectId / 坐标一起列出来，模型才有得选。
+                string candidates = DescribeCandidates(matches, 8);
                 throw new HostException("OBJECT_AMBIGUOUS",
-                    "匹配到 " + matches.Count + " 个对象，这次只改一个。请给更具体的 objectId。");
-            target = matches[0];
+                    "匹配到 " + matches.Count + " 个对象，这次只改一个。" +
+                    "把 selector.objectId 换成下面某一个具体值：[" + candidates + "]。");
+            }            target = matches[0];
         }
 
         private static void ResolveFunction(JsonValue args, out Page page, out Function function)
@@ -184,8 +192,38 @@ namespace EplanMcpHost
 
             if (found == null)
                 throw new HostException("OBJECT_NOT_FOUND",
-                    "页「" + page.Name + "」上没有设备标识为「" + (deviceTag ?? objectId) + "」的 Function。");
+                    "页「" + page.Name + "」上没有设备标识为「" + (deviceTag ?? objectId) + "」的 Function。" +
+                    "先 page_inspect view=\"list\" 看 rows[].tag 里的真实标识（连接点形如 \"-U16:I0.0\"）。");
             function = found;
+        }
+
+        /// <summary>
+        /// 把多个命中对象摊成一行：类型 + objectId + 坐标。
+        /// 用于 OBJECT_AMBIGUOUS —— 光说「给更具体的 objectId」，模型手里没有别的 id 可给。
+        /// </summary>
+        private static string DescribeCandidates(List<Placement> matches, int limit)
+        {
+            System.Text.StringBuilder text = new System.Text.StringBuilder();
+            int shown = 0;
+            foreach (Placement match in matches)
+            {
+                if (shown >= limit) break;
+                if (shown > 0) text.Append("; ");
+                text.Append(match.GetType().Name);
+                try { text.Append(" id=").Append(match.ObjectIdentifier.ToString()); } catch { }
+                try
+                {
+                    text.Append(" @(")
+                        .Append(Math.Round(match.Location.X, 2))
+                        .Append(',')
+                        .Append(Math.Round(match.Location.Y, 2))
+                        .Append(')');
+                }
+                catch { }
+                shown++;
+            }
+            if (matches.Count > shown) text.Append("; …还有 ").Append(matches.Count - shown).Append(" 个");
+            return text.ToString();
         }
 
         private static List<Placement> Match(Page page, JsonValue selector)

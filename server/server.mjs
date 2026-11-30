@@ -2936,7 +2936,7 @@ regTool(
       // set_properties / relocate / relabel / delete_placement
       select: z
         .object({
-          objectId: z.string().optional().describe('按对象标识定位（page_inspect view="list" 返回）'),
+          objectId: z.string().optional().describe('按对象标识定位（page_inspect view="list" 返回的 rows[].id）'),
           deviceTag: z.string().optional().describe('按设备标识定位'),
           index: z
             .number()

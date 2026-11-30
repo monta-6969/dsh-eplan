@@ -62,6 +62,33 @@ expect('summary 带 problems', Array.isArray(summary.problems), `problems=${summ
 expect('list 一行一对象', list.rows.length === raw.placements.length, `rows=${list.rows.length}`)
 expect('list 比 full 小', size(list) < size(full), `list=${size(list)}`)
 
+// 2026-11-30 session-47fbd5bc：list 的行里必须带设备标识。
+// 以前只有 t/x/y/id，而 page_edit 的报错和工具描述都写着「先 view="list" 看 deviceTag」——
+// 模型照做看不到任何 deviceTag，只能凭记忆猜，连着 25 次 OBJECT_NOT_FOUND。
+{
+  const withName = [
+    { type: 'Function', objectId: '10', location: [200, 60], name: '-U16', visibleName: '-U16' },
+    { type: 'Function', objectId: '11', location: [212, 136], name: '-U16:I0.0', visibleName: '-U16:I0.0' },
+    { type: 'InterruptionPoint', objectId: '12', location: [100, 208], name: '-S5:1', symbolName: 'BP' },
+    { type: 'Text', objectId: '13', location: [104, 200] },
+  ]
+  const projected = compactInspect({ page: '/10', placements: withName }, { view: 'list' })
+  const rowOf = (id) => projected.rows.find((row) => row.id === id) ?? {}
+  console.log(`  list 行样本: ${JSON.stringify(projected.rows[0])}`)
+  expect('list 行带 tag（有名字的对象）', rowOf('10').tag === '-U16', JSON.stringify(rowOf('10').tag))
+  expect('list 行带 tag（连接点）', rowOf('11').tag === '-U16:I0.0', JSON.stringify(rowOf('11').tag))
+  expect('list 行带 tag（中断点）', rowOf('12').tag === '-S5:1', JSON.stringify(rowOf('12').tag))
+  expect('list 行没名字时不硬编 tag', rowOf('13').tag === undefined, JSON.stringify(rowOf('13').tag))
+  expect('list 行仍保留 objectId', rowOf('10').id === '10', JSON.stringify(rowOf('10').id))
+  expect('带 tag 后仍比 full 小', size(projected) < JSON.stringify(withName, null, 2).length, '')
+  // 空 visibleName 不许覆盖真实的 name。
+  const emptyVisible = compactInspect(
+    { placements: [{ type: 'Function', objectId: '20', location: [0, 0], name: '-K1', visibleName: '' }] },
+    { view: 'list' },
+  )
+  expect('visibleName 为空时用 name', emptyVisible.rows[0].tag === '-K1', JSON.stringify(emptyVisible.rows[0].tag))
+}
+
 const problems = geometryProblems(raw, { grid: 4, pageSize: [420, 297] })
 const kinds = new Set(problems.map((problem) => problem.kind))
 // 重复符号只在构造样本里断言：真实页面本来就不该有重复，拿它当断言会反着测。

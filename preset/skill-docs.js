@@ -165,6 +165,9 @@ export function apply(ctx) {
       messages: [
         ...decision.messages,
         {
+          // 2026-11-30：注入的 user 消息必须带非空 id，否则会话日志重放时报
+          // 「lacks an identified message」，整条会话在界面上变成「历史加载失败」。
+          id: `eplan-skill-docs-${Date.now().toString(36)}-${names.join('+').replace(/[^a-z0-9+-]/gi, '').slice(0, 40)}`,
           role: 'user',
           source: { kind: 'skill-invocation', form: 'instructions' },
           content: [{

@@ -540,6 +540,10 @@ export function apply(ctx) {
         messages: [
           ...decision.messages,
           {
+            // 2026-11-30：注入的 user 消息必须带非空 id。不带的话会话能跑完，但日志落盘后
+            // 重开会话时 validateSurfaceLog 报 `session event at seq N lacks an identified
+            // message`，整条会话变成「历史加载失败」—— 界面上一片空白。三个注入点都得带。
+            id: `eplan-bootstrap-${key}-${Date.now().toString(36)}`,
             role: 'user',
             source: { kind: 'eplan-bootstrap', form: 'snapshot' },
             content: [{ type: 'text', text }],

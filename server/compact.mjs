@@ -394,6 +394,13 @@ function inspectList(raw, options) {
     if (Number.isFinite(item.variant) && item.variant !== 0) row.v = item.variant
     if (Array.isArray(item.pins) && item.pins.length > 0) row.pins = item.pins.length
     if (item.objectId !== undefined) row.id = String(item.objectId)
+    // 2026-11-30 session-47fbd5bc：这一行以前只有 t/x/y/id，**没有设备标识**。
+    // 而 page_edit 的错误信息和工具描述都写着「先 page_inspect view="list" 看 deviceTag」，
+    // 模型照做却看不到任何一个 deviceTag，只能凭记忆猜 -U16:I0.0 / -U16 / -S5…
+    // 接着连着 25 次 OBJECT_NOT_FOUND 空转。deviceTag 是 select 定位的一等字段，
+    // 必须和 objectId 一起给出来，否则「用 deviceTag 定位」这条路根本走不通。
+    const tag = item.name ?? item.visibleName
+    if (typeof tag === 'string' && tag.length > 0) row.tag = tag
     rows.push(row)
     if (rows.length >= limit) break
   }

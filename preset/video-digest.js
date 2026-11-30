@@ -394,6 +394,10 @@ async function splitMessage(ctx, message, { cache, shares, covered, budget, sign
     userMessage: kept.length > 0 ? { ...message, content: kept } : null,
     digestMessage: digestContent.length > 0
       ? {
+        // 2026-11-30：注入的 user 消息必须带非空 id，否则日志落盘后重开会话直接
+        // 「历史加载失败」（lacks an identified message）。用路径+时间的确定性前缀，
+        // 同一段录屏重复注入也不会撞成同一个 id。
+        id: `eplan-video-digest-${Date.now().toString(36)}-${digestContent.length}`,
         role: 'user',
         source: { kind: 'video-digest', form: 'snapshot', paths: fresh.map((target) => target.path) },
         content: digestContent,
