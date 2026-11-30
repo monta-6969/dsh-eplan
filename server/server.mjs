@@ -1439,7 +1439,7 @@ const ACTION_PARAMS = {
     '3) export{kind:"png", pages:[page], theme:"light"} —— 要交付给别人时',
   ],
   lib: [
-    'symbol_catalog.search{filter, limit:200} —— 按名字查，中文概念直接查',
+    'symbol_catalog.search{filter} —— 按名字子串查，一定带 filter；整库列表只有名字',
     'symbol_catalog.pins{symbols[]} —— 查引脚相对坐标与朝向',
     'symbol_catalog.visual{symbols[]} —— 一次把候选画出来用眼睛认',
     'symbol_catalog.lookup{symbol} / annotate{symbol, concept} —— 查/写语义',
@@ -2516,7 +2516,7 @@ regTool(
     title: '符号与元件',
     description:
       '查符号库与元件的工程含义。插任何元件之前先确认它存在、引脚在哪。\n' +
-      'search 按名字查（query/filter/name/keyword 同义；offset 分页，一次最多 200 条）；\n' +
+      'search 按名字查（query/filter/name/keyword 同义；offset 分页，一次最多 200 条；超过 12 个的列表只回名字，要变体号用 pins）；\n' +
       'pins 查引脚坐标与朝向；visual 把几个符号真画到临时页上渲一张图，用眼睛认形状（1 次调用，用完即删）；\n' +
       'lookup 查已记录的语义；annotate 把你确认过的含义写回知识库。',
     inputSchema: z.object({
@@ -2527,7 +2527,8 @@ regTool(
       query: z.string().optional().describe('filter 的别名'),
       name: z.string().optional().describe('filter 的别名'),
       keyword: z.string().optional().describe('filter 的别名'),
-      limit: z.number().int().min(1).max(200).optional().describe('search 每页条数，默认 50，上限 200'),
+      limit: z.number().int().min(1).max(200).optional().describe('search 每页条数，默认 50，上限 200；命中超过 12 个时只回名字（不逐个读变体，整库列表也很快）'),
+      variants: z.boolean().optional().describe('search 时连变体号一起要。大列表会慢很多（每个符号约 1 秒，宿主队列会被占住），一般改用 pins'),
       offset: z
         .number()
         .int()
@@ -2578,21 +2579,36 @@ regTool(
               '没列到的概念就 visual 画出来看，别翻全表。',
           })
         }
+        // 2026-11-30 session-7ceaeaee：{library:"SPECIAL", limit:200} 在宿主里跑了 206 秒（逐个符号读 Variants），
+        // 而 run_code 的硬超时是 120 秒 —— 模型永远收不到结果，宿主队列却被占着，并行的其它会话全在排队。
+        // 现在：命中超过 12 个的页只要名字（宿主筛完名字再决定）、同一页 15 分钟内直接回缓存、
+        // 桥接 90 秒就放弃并说清怎么办。
+        const explicitVariants = args.variants === true
         // 宿主的 SymbolsTool 只认 limit、不认 offset（每次都从第一个开始吐），
         // 所以这里按 offset+want 去取再本地切片；取不满就明说取不满，
         // 而不是像以前那样「换个 offset 还是同一批 200 个」。
         const fetchLimit = Math.min(200, Math.max(want, offset + want))
+        const pageKey = `symbols|${args.project ?? ''}|${args.library ?? ''}|${keyword ?? ''}|${fetchLimit}|${explicitVariants}`
+        const memo = args.refresh === true ? undefined : symbolPageCache.get(pageKey)
         let result
-        try {
-          result = await callBridge('symbols', {
-            project: args.project,
-            library: args.library,
-            filter: keyword,
-            limit: fetchLimit,
-          })
-        } catch (error) {
-          return failed('symbols', error)
+        if (memo && Date.now() - memo.at < SYMBOL_PAGE_TTL_MS) {
+          result = memo.result
+        } else {
+          try {
+            result = await callBridge('symbols', {
+              project: args.project,
+              library: args.library,
+              filter: keyword,
+              limit: fetchLimit,
+              variants: explicitVariants,
+            }, { timeoutMs: SYMBOLS_TIMEOUT_MS })
+          } catch (error) {
+            return failed('symbols', error)
+          }
+          symbolPageCache.set(pageKey, { at: Date.now(), result })
+          if (symbolPageCache.size > 32) symbolPageCache.delete(symbolPageCache.keys().next().value)
         }
+        const namesOnly = result.namesOnly === true
 
         const all = Array.isArray(result.symbols) ? result.symbols : []
         const matched = Number.isFinite(result.matchedCount) ? result.matchedCount : all.length
@@ -2625,6 +2641,9 @@ regTool(
           payload.unchanged = true
           payload.hint = '这一页/这一批和上次完全一样，没有再发一遍内容。要强制重发传 refresh=true。'
           payload.symbols = []
+        } else if (namesOnly) {
+          payload.namesOnly = true
+          payload.hint = '这一页只列了名字（超过 12 个的列表不逐个读变体）。要变体号或引脚用 pins{symbols:[...]} 一次查一批；要看形状用 visual。'
         }
         return ok(payload)
       }
@@ -2836,7 +2855,7 @@ async function symbolNameIndex(project, library) {
   const hit = symbolNameCache.get(key)
   if (hit) return hit
   try {
-    const res = await callBridge('symbols', { project, library, limit: 2000 })
+    const res = await callBridge('symbols', { project, library, limit: 2000, variants: false }, { timeoutMs: SYMBOLS_TIMEOUT_MS })
     const names = (Array.isArray(res?.symbols) ? res.symbols : []).map((item) => item?.name).filter(Boolean)
     const total = Number.isFinite(res?.totalSymbols) ? res.totalSymbols : null
     if (names.length > 0 && (total === null || names.length >= Math.min(total, 2000))) {
@@ -3280,6 +3299,11 @@ regTool(
 // 不再把整份结构重发一遍（实测 341 KB 里的大部分都是这种重复）。
 const inspectMemo = new RepeatMemo(64)
 const symbolMemo = new RepeatMemo(64)
+/** symbol_catalog search 的整页缓存：宿主枚举一次要几秒到几分钟，同一页 15 分钟内不再排队。 */
+const symbolPageCache = new Map()
+const SYMBOL_PAGE_TTL_MS = 15 * 60 * 1000
+/** 符号库枚举的桥接上限：run_code 硬超时 120 秒，等得再久模型也收不到，只会占住宿主队列。 */
+const SYMBOLS_TIMEOUT_MS = 90_000
 
 regTool(
   'page_inspect',

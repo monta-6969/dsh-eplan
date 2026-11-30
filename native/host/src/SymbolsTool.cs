@@ -66,6 +66,13 @@ namespace EplanMcpHost
             result.Set("totalSymbols", symbols.Length);
             result.Set("matchedCount", matched.Count);
 
+            // 2026-11-30 session-7ceaeaee：search SPECIAL limit=200 在宿主里跑了 206 秒。慢的不是筛名字
+            // （823 个名字 0.3 秒），而是逐个符号读 Type / Variants —— 每个约 1 秒，要从符号文件里加载变体表。
+            // run_code 的硬超时是 120 秒：模型永远收不到结果，宿主队列却被占着，并行的其它会话全在排队。
+            // 所以命中超过 12 个的页只给名字（筛名字很快，先筛完再决定）；要变体号用 pins，
+            // 或者显式传 variants=true。带 filter 只命中几个符号的照旧带变体。
+            bool wantVariants = args["variants"].AsBool(false) || matched.Count <= 12;
+
             JsonValue list = JsonValue.NewArray();
             int emitted = 0;
             foreach (Symbol symbol in matched)
@@ -74,19 +81,23 @@ namespace EplanMcpHost
                 emitted++;
                 JsonValue item = JsonValue.NewObject();
                 item.Set("name", symbol.Name);
-                try { item.Set("type", symbol.Type.ToString()); } catch { }
-                JsonValue variants = JsonValue.NewArray();
-                try
+                if (wantVariants)
                 {
-                    if (symbol.Variants != null)
-                        foreach (SymbolVariant v in symbol.Variants)
-                            variants.Add(JsonValue.NewNumber(v.VariantNr));
+                    try { item.Set("type", symbol.Type.ToString()); } catch { }
+                    JsonValue variants = JsonValue.NewArray();
+                    try
+                    {
+                        if (symbol.Variants != null)
+                            foreach (SymbolVariant v in symbol.Variants)
+                                variants.Add(JsonValue.NewNumber(v.VariantNr));
+                    }
+                    catch { }
+                    item.Set("variants", variants);
                 }
-                catch { }
-                item.Set("variants", variants);
                 list.Add(item);
             }
             result.Set("symbols", list);
+            result.Set("namesOnly", !wantVariants);
             if (matched.Count > emitted) result.Set("truncated", true);
             return result;
         }
