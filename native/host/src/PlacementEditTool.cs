@@ -134,10 +134,10 @@ namespace EplanMcpHost
             List<Placement> matches = Match(page, selector);
             if (matches.Count == 0)
                 throw new HostException("OBJECT_NOT_FOUND",
-                    "页「" + page.Name + "」上没找到匹配的对象：" + Json.Write(selector) +
-                    "。先用 page_inspect view=\"list\" 看 rows[].id / rows[].tag，" +
-                    "或者干脆 page_inspect format=\"structure\" view=\"summary\" 看 deviceTags。" +
-                    "注意 deviceTag 必须和页上真实值一模一样（连接点写成 \"-U16:I0.0\"，不是 \"-U16\"）。");
+                    "页「" + page.Name + "」上没找到匹配的对象：" + Json.Write(selector) + "。" +
+                    DescribeNearMisses(page, selector) +
+                    "先用 page_inspect view=\"list\" 看 rows[].tag（就是页上真实的完整标识），" +
+                    "或者 page_inspect format=\"structure\" view=\"summary\" 看 deviceTags。");
             if (matches.Count > 1)
             {
                 // 2026-11-30 session-47fbd5bc：只说「请给更具体的 objectId」没用 ——
@@ -147,7 +147,8 @@ namespace EplanMcpHost
                 throw new HostException("OBJECT_AMBIGUOUS",
                     "匹配到 " + matches.Count + " 个对象，这次只改一个。" +
                     "把 selector.objectId 换成下面某一个具体值：[" + candidates + "]。");
-            }            target = matches[0];
+            }
+            target = matches[0];
         }
 
         private static void ResolveFunction(JsonValue args, out Page page, out Function function)
@@ -182,7 +183,7 @@ namespace EplanMcpHost
                         catch { }
                     }
                     else if (!string.IsNullOrEmpty(deviceTag) &&
-                             string.Equals(candidate.Name, deviceTag, StringComparison.OrdinalIgnoreCase))
+                             TagMatches(candidate.Name, deviceTag))
                     {
                         found = candidate;
                         break;
@@ -193,7 +194,8 @@ namespace EplanMcpHost
             if (found == null)
                 throw new HostException("OBJECT_NOT_FOUND",
                     "页「" + page.Name + "」上没有设备标识为「" + (deviceTag ?? objectId) + "」的 Function。" +
-                    "先 page_inspect view=\"list\" 看 rows[].tag 里的真实标识（连接点形如 \"-U16:I0.0\"）。");
+                    DescribeNearMisses(page, selector) +
+                    "先 page_inspect view=\"list\" 看 rows[].tag 里的真实标识（连接点形如 \"=+-U16:I0.0\"）。");
             function = found;
         }
 
@@ -223,6 +225,53 @@ namespace EplanMcpHost
                 shown++;
             }
             if (matches.Count > shown) text.Append("; …还有 ").Append(matches.Count - shown).Append(" 个");
+            return text.ToString();
+        }
+
+        /// <summary>
+        /// 设备标识的宽松比较，实现见 TagMatch.cs（单独一个文件，能脱离 EPLAN 单独测）。
+        /// </summary>
+        private static bool TagMatches(string full, string wanted)
+        {
+            return TagMatch.Matches(full, wanted);
+        }
+
+        /// <summary>
+        /// 找不到时给几个「长得像的」真实标识。
+        ///
+        /// 只说「没找到」等于让模型继续猜；28 次空转里模型试过 -U16 / -S5 / -K1 各种写法，
+        /// 每次都要一个模型回合。把它写的那个名字在页上做子串比对，能捞到的都列出来。
+        /// </summary>
+        private static string DescribeNearMisses(Page page, JsonValue selector)
+        {
+            string wanted = selector["deviceTag"].AsString(null);
+            if (string.IsNullOrEmpty(wanted)) return string.Empty;
+
+            Placement[] all = page.AllPlacements;
+            if (all == null) return string.Empty;
+
+            string bare = wanted.TrimStart('=', '+');
+            System.Text.StringBuilder text = new System.Text.StringBuilder();
+            int shown = 0;
+            foreach (Placement placement in all)
+            {
+                Function function = placement as Function;
+                if (function == null) continue;
+                string name = null;
+                try { name = function.Name; } catch { }
+                if (string.IsNullOrEmpty(name)) continue;
+
+                bool similar =
+                    name.IndexOf(bare, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    bare.IndexOf(name.TrimStart('=', '+'), StringComparison.OrdinalIgnoreCase) >= 0;
+                if (!similar) continue;
+
+                if (shown == 0) text.Append("页上这些标识长得像，挑一个原样用：");
+                if (shown >= 8) { text.Append("…"); break; }
+                text.Append(" 「").Append(name).Append("」");
+                shown++;
+            }
+            if (shown > 0) text.Append("。");
             return text.ToString();
         }
 
@@ -261,7 +310,7 @@ namespace EplanMcpHost
 
                 Function function = placement as Function;
                 if (function != null && !string.IsNullOrEmpty(deviceTag) &&
-                    string.Equals(function.Name, deviceTag, StringComparison.OrdinalIgnoreCase))
+                    TagMatches(function.Name, deviceTag))
                 {
                     matches.Add(placement);
                 }

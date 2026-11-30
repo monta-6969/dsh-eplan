@@ -21,6 +21,7 @@ import { compactInspect, geometryProblems, appearanceReport, digest, RepeatMemo 
 import { closestSymbolNames } from './fuzzy.mjs'
 import { decideLaunch } from './launch-decision.mjs'
 import { normalizeEditArgs } from './edit-args.mjs'
+import { normalizeSymbolList } from './symbol-args.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, '..')
@@ -2162,7 +2163,10 @@ regTool(
           includePlacements: listOpts.includePlacements ?? args.includePlacements,
         })
       case 'open_project': {
-        const name = openOpts.name ?? args.name
+        // project 是工具里到处都在用的字段名，open_project 却叫 name。
+        // 2026-11-30 session-47fbd5bc：模型写了 {"action":"open_project","project":"JQR2623"}，
+        // 撞了一次 BAD_ARGUMENT 才改对。两个都收。
+        const name = openOpts.name ?? args.name ?? openOpts.project ?? args.project
         const path = openOpts.path ?? args.path
         if (!name && !path) need({ name }, ['name'], 'open_project')
         return openProject({ ...args, name, path, dir: openOpts.dir ?? args.dir })
@@ -2287,10 +2291,28 @@ regTool(
         return ok({ follow: { ...followOpts, lastPage: lastFollow.page, lastAt: lastFollow.at || null }, moved })
       }
       case 'present': {
-        need(args, ['page'], 'present')
+        // 2026-11-30 session-47fbd5bc：模型写了 workspace{action:"present"}（没给 page），
+        // 直接被 BAD_ARGUMENT 挡回去。「呈现」的默认语义就是当前这一页 ——
+        // 从 status 取 visiblePage 兜底，比让它重写一遍参数便宜。
+        let target = args.page
+        if (!target) {
+          try {
+            const status = await callBridge('status', {}, { timeoutMs: 20000 })
+            target = status?.visiblePage ?? null
+          } catch {
+            target = null
+          }
+        }
+        if (!target) {
+          throw fail(
+            'BAD_ARGUMENT',
+            'present 没给 page，而且当前 EPLAN 里也读不到正在显示哪一页。',
+            '把要呈现的页名写上：workspace{action:"present", page:"/5"} —— 页名不带项目名，也不带括注。',
+          )
+        }
         const width = presentOpts.width ?? args.width ?? 2000
         const theme = presentOpts.theme ?? args.theme ?? config.renderTheme
-        const { job, reused } = startPresent({ page: args.page, project: args.project, width, theme })
+        const { job, reused } = startPresent({ page: target, project: args.project, width, theme })
         // wait:false 立刻返回，绕开 run_code 的 120 秒硬砍；默认等 30 秒，等不到
         // 也返回 jobId 而不是报错，程序可以接着用 operation_history 取。
         if ((presentOpts.wait ?? args.wait) === false) {
@@ -2536,7 +2558,15 @@ regTool(
         .optional()
         .describe('search 的起始位置，默认 0；返回里带 nextOffset，到不了时会明说被 200 条上限挡住'),
       refresh: z.boolean().optional().describe('同参数且结果没变时默认回 unchanged；要强制重发传 true'),
-      symbols: z.array(z.string()).optional().describe('pins 的符号名数组，例如 ["FA3","TLRU"]；也接受单个 symbol。visual 用它指定要看哪些'),
+      symbols: z
+        .array(
+          z.union([
+            z.string(),
+            z.object({ symbol: z.string().optional(), name: z.string().optional(), library: z.string().optional() }).passthrough(),
+          ]),
+        )
+        .optional()
+        .describe('pins 的符号名数组，例如 ["FA3","TLRU"]；也接受单个 symbol。visual 用它指定要看哪些。写成 [{symbol,library}] 也收，但库名建议整批写一次 library'),
       symbol: z.string().optional().describe('pins 的单个符号名（等价于 symbols:[name]）；lookup / annotate 也用这个'),
       cols: z.number().int().min(2).max(8).optional().describe('visual 每行摆几个，默认 6'),
       width: z.number().int().min(600).max(6000).optional().describe('visual 出图宽度，默认 2400'),
@@ -2650,22 +2680,54 @@ regTool(
       case 'pins': {
         // 两个名字都收：老调用用 symbol（单个），批量用 symbols（数组）。
         // 原先只认 symbols，模型写 symbol 会连撞两次 BAD_ARGUMENT（2026-11-16 s1096 实测）。
-        const list = args.symbols?.length ? args.symbols : args.symbol ? [args.symbol] : null
-        if (!list) need(args, ['symbols'], 'pins')
-        const pinned = await invoke('symbol_info', { project: args.project, library: args.library, symbols: list })
+        //
+        // 2026-11-30 session-47fbd5bc：模型写了 symbols:[{symbol:"BP",library:"SPECIAL"},…]，
+        // 被 zod 挡成 "expected string, received object"（一条 INPUT_VALIDATION）。
+        // 「每个符号自带库」看着更自然，但它不支持按符号分库；与其报型别错，不如把
+        // 里面的符号名取出来，库名统一用外层 library —— 一条调用能跑通。
+        const rawList = Array.isArray(args.symbols) && args.symbols.length
+          ? args.symbols
+          : args.symbol
+            ? [args.symbol]
+            : null
+        if (!rawList) need(args, ['symbols'], 'pins', 'symbol_catalog{action:"pins",symbols:["FA3","TLRU"]}')
+        const normalized = normalizeSymbolList(rawList, null)
+        const list = normalized.list
+        if (list.length === 0) {
+          throw fail(
+            'BAD_ARGUMENT',
+            'symbols 里没有可用的符号名。',
+            '照这个写：symbol_catalog{action:"pins", symbols:["FA3","TLRU"]}；库名整批写一次 library:"GB_symbol"。',
+          )
+        }
+        if (normalized.libraries.length > 1) {
+          throw fail(
+            'BAD_ARGUMENT',
+            `这一批符号牵涉多个库（${normalized.libraries.join('、')}），一次只能查一个库。`,
+            '按库分批查：同一个库的符号放一次，换库再调一次。',
+          )
+        }
+        const pinned = await invoke('symbol_info', {
+          project: args.project,
+          library: args.library ?? normalized.library ?? undefined,
+          symbols: list,
+        })
         // 查过就进热表：下次开工这几条直接常驻，不用再查（PTC 新进程没有上一步的记忆）。
         if (!pinned?.isError) recordSymbolUse(list, args.library)
         // 有图鉴的直接给样子：逐张（最多 4 张），配着引脚看比只读名字准。
         return withImages(pinned, list, 4)
       }
-      case 'visual':
+      case 'visual': {
+        // 和 pins 一样收 [{symbol,library}] 写法：外面这一层直接把名字取出来。
+        const wanted = normalizeSymbolList(args.symbols, args.symbol ?? null)
         return symbolVisualSheet({
           project: args.project,
-          symbols: args.symbols?.length ? args.symbols : args.symbol ? [args.symbol] : [],
-          library: args.library,
+          symbols: wanted.list,
+          library: args.library ?? wanted.library ?? undefined,
           cols: args.cols,
           width: args.width,
         })
+      }
       case 'lookup':
         return invoke('knowledge_get', {
           project: args.project,
@@ -2991,7 +3053,10 @@ regTool(
               z.object({
                 name: z.string().describe('连接点代号，例如 SD / RUN / PE'),
                 side: z.enum(['top', 'bottom', 'left', 'right']).describe('挂在框的哪条边上'),
-                at: z.number().optional().describe('沿边位置（上/下边是 x，左/右边是 y）；省略则平均分布'),
+                at: z
+                  .union([z.number(), z.array(z.number()).min(2).max(2)])
+                  .optional()
+                  .describe('沿边位置（上/下边是 x，左/右边是 y）；省略则平均分布。给 [x,y] 也收，按边取对应那个'),
               }),
             )
             .optional()

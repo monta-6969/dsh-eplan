@@ -35,6 +35,13 @@ export function normalizeEditArgs(input) {
         next.from = next.at
         delete next.at
       }
+      // text 只认 at（包围盒左下角）。给了 from/to 的按起点当 at —— 和 rect 的字段
+      // 长得太像，模型照着 rect 写 text 是常事（2026-11-30 实测撞了一次 BAD_ARGUMENT）。
+      if (next.kind === 'text' && !next.at && Array.isArray(next.from)) {
+        next.at = next.from
+        delete next.from
+        delete next.to
+      }
       delete next.type
       return next
     })

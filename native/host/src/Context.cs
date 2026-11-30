@@ -103,7 +103,7 @@ namespace EplanMcpHost
                 throw new HostException("BAD_ARGUMENT", "缺少页名（page）。");
 
             Project project = Resolve(projectName);
-            string wanted = pageName.Trim();
+            string wanted = NormalizePageName(pageName.Trim());
 
             // 精确匹配 Name，其次 IdentifyingName，再次 FullName。
             Page loose = null;
@@ -117,7 +117,54 @@ namespace EplanMcpHost
             if (loose != null) return loose;
 
             throw new HostException("PAGE_NOT_FOUND",
-                "项目「" + project.ProjectName + "」里没有页「" + wanted + "」。可以先调用 pages 查看现有页名。");
+                "项目「" + project.ProjectName + "」里没有页「" + wanted + "」。" + DescribePages(project));
+        }
+
+        /// <summary>
+        /// 页名收窄：去掉「/5 (JQR2623)」这种末尾括注。
+        ///
+        /// 2026-11-30 session-47fbd5bc：模型连着两次写 page="/5 (JQR2623)"，
+        /// 一次 PAGE_NOT_FOUND、一次又重试同一条。页名就是 "/5"，没人产出过带项目名的写法。
+        /// 括注里是项目名（或任何东西）都直接忽略 —— 项目本来就有单独的 project 参数。
+        /// </summary>
+        private static string NormalizePageName(string wanted)
+        {
+            if (wanted.EndsWith(")"))
+            {
+                int open = wanted.LastIndexOf('(');
+                if (open > 0)
+                {
+                    string head = wanted.Substring(0, open).Trim();
+                    if (head.Length > 0) return head;
+                }
+            }
+            return wanted;
+        }
+
+        /// <summary>
+        /// 页找不到时把现有页名列出来。
+        ///
+        /// 原来说「可以先调用 pages 查看现有页名」—— 那是一次完整的模型回合 + 一次桥接调用，
+        /// 只为了换取一段这里本来就有的数据。
+        /// </summary>
+        private static string DescribePages(Project project)
+        {
+            System.Text.StringBuilder text = new System.Text.StringBuilder();
+            int shown = 0;
+            int total = 0;
+            foreach (Page page in project.Pages)
+            {
+                total++;
+                if (shown >= 30) continue;
+                if (shown == 0) text.Append("现有页：");
+                else text.Append("、");
+                text.Append(page.Name);
+                shown++;
+            }
+            if (total == 0) return "这个项目里一页都没有，先 page_create 建页。";
+            if (total > shown) text.Append("…共 ").Append(total).Append(" 页");
+            text.Append("。照上面原样的名字写，不要加项目名或别的后缀。");
+            return text.ToString();
         }
 
         public static SymbolLibrary Library(string name)

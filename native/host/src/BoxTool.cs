@@ -108,7 +108,7 @@ namespace EplanMcpHost
                         continue;
                     }
                     string side = (pin["side"].AsString("top") ?? "top").ToLowerInvariant();
-                    double at = pin["at"] == null ? double.NaN : pin["at"].AsDouble(double.NaN);
+                    double at = SlotOf(pin["at"], side);
                     double x;
                     double y;
                     int variant;
@@ -168,6 +168,28 @@ namespace EplanMcpHost
         {
             if (!double.IsNaN(at)) return Math.Min(Math.Max(at, lo + 2), hi - 2);
             return lo + (hi - lo) * (index + 1) / (count + 1);
+        }
+
+        /// <summary>
+        /// pin.at 是**沿边的单值**，不是坐标对。
+        ///
+        /// 2026-11-30 session-47fbd5bc：模型照着 box.from/to 的 [x,y] 习惯写了
+        /// "at":[212,140]，被 schema 挡回来（一条 INPUT_VALIDATION，整批 box 白写）。
+        /// 用户看到的形状是「引脚要放在这个点上」，传坐标对是自然的错误。
+        /// 这里收下坐标对：上/下边沿边方向是 x，左/右边沿边方向是 y，取对应的那个。
+        /// 不要因为一个能推断的写法把整批操作打回去。
+        /// </summary>
+        private static double SlotOf(JsonValue value, string side)
+        {
+            if (value == null) return double.NaN;
+            if (value.IsArray)
+            {
+                if (value.Count == 0) return double.NaN;
+                bool alongY = side == "left" || side == "right";
+                int pick = alongY && value.Count >= 2 ? 1 : 0;
+                return value[pick].AsDouble(double.NaN);
+            }
+            return value.AsDouble(double.NaN);
         }
 
         private static JsonValue Point2(double x, double y)

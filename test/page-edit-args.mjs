@@ -50,5 +50,30 @@ check('文字按内容推 kind', draw.draw[1].kind === 'text')
 const other = normalizeEditArgs({ action: 'insert_symbol', page: '=A/1', to: [1, 2] })
 check('其他动作不瞎改 to', JSON.stringify(other.to) === '[1,2]')
 
+// text 图元写了 from（照着 rect 的字段来）→ 落到 at
+// 2026-11-30 session-47fbd5bc 实测撞了一次 BAD_ARGUMENT。
+const textFrom = normalizeEditArgs({
+  action: 'draw_graphics',
+  page: '=A/1',
+  draw: [{ kind: 'text', from: [196, 228], text: '-S5 4线 PNP' }],
+})
+check('text 的 from 落到 at', JSON.stringify(textFrom.draw[0].at) === '[196,228]' && textFrom.draw[0].from === undefined)
+
+// text 已经给了 at 就不动
+const textAt = normalizeEditArgs({
+  action: 'draw_graphics',
+  page: '=A/1',
+  draw: [{ kind: 'text', at: [10, 20], from: [99, 99], text: 'x' }],
+})
+check('text 已给 at 时不改写', JSON.stringify(textAt.draw[0].at) === '[10,20]')
+
+// 矩形不会被这条规则带走（rect 的 at 仍然转成 from）
+const rectStill = normalizeEditArgs({
+  action: 'draw_graphics',
+  page: '=A/1',
+  draw: [{ kind: 'rect', at: [5, 6], to: [7, 8] }],
+})
+check('rect 的 at 仍然当 from', JSON.stringify(rectStill.draw[0].from) === '[5,6]' && rectStill.draw[0].at === undefined)
+
 console.log(`\n${fail === 0 ? '全部通过' : '有失败'}：${pass}/${pass + fail}`)
 process.exitCode = fail === 0 ? 0 : 1

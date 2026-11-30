@@ -457,6 +457,11 @@ function renderBootstrap(facts, runtime, taskHint) {
   }
   lines.push('- 不要用传空参数 / 省略必填项的方式试探 schema：报错只说缺哪个，不会告诉你完整字段。')
   lines.push('- 不要在同一步里连开多个页面：先画一页，present 这一页，再画下一页。')
+  // 2026-11-30 session-47fbd5bc：13 次 run_code 异常里有 9 次是语法/类型错（`: any`、
+  // `const a=await f(), b=await g(),` 这种一行两个声明的写法在 ts 解析器里直接崩），
+  // 另有 3 次是它自己用 PowerShell / System.Drawing 裁图，扩展名和内容对不上、路径也没生成。
+  // 两件事写一句话：脚本是纯 JS，别加类型注解；要量尺寸/裁图有现成的工具。
+  lines.push('- run_code 里是纯 JS，不要写类型注解（`: any`、`as X`）和一行多声明；要看图量尺寸用 page_inspect / measure，不要自己调 PowerShell 或 System.Drawing 造图片。')
   lines.push('</eplan-bootstrap>')
   return lines.join('\n')
 }

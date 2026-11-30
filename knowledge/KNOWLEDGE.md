@@ -284,7 +284,7 @@ node node_modules/dsh-eplan/setup.mjs        # 打印「全部就绪」即成功
 - 属性名是 EPLAN 的标识名（`FUNC_COMMENT`、`FUNC_DESCRIPTION` 这类），只认 `Properties.Function` / `FunctionBase` / `Placement` / `Page` / `Project` 里存在的静态名；写不进去会在返回的 `failed` 里逐条给原因，不会静默成功。
 - `set_properties` **改不了设备标识**：改标识用 `relabel` 的 `to:"-K2"`。
 - `box` 用之前先 `dryRun:true`：返回 `wouldCreate`（框 + 器件标识 + 连接点各算一个），不写盘。
-- `box` 的 `pins[].side` 只有 `top` / `bottom` / `left` / `right`，省略按 `top`；`at` 是沿边的位置（上/下边填 x，左/右边填 y），省略则沿边平均分布，所以一般不用给。
+- `box` 的 `pins[].side` 只有 `top` / `bottom` / `left` / `right`，省略按 `top`；`at` 是沿边的位置（上/下边填 x，左/右边填 y），省略则沿边平均分布，所以一般不用给。写成坐标对 `[x,y]` 也收，按所在的边取对应那个分量。
 - `box` 的连接点内部按 `SPECIAL` 的 `DCP` 摆，代号写成 `<deviceTag>:<name>`（`-U1:SD`）——所以 `pins` 必须配 `deviceTag`，否则报 `BAD_ARGUMENT`「pins 需要 deviceTag」。
 - `box` 的 `from`/`to` 也认平铺写法（直接放顶层），但嵌在 `box:{}` 里更清楚；缺 `page` / `from` / `to` 任一项回 `BAD_ARGUMENT`。
 - 对象被别的会话占着（`CLAIMED`）时要接手，`force:true` 必须写在 `page_edit` 的**顶层**：写在 `box:{}` 里不生效，会一直被挡回。
@@ -299,6 +299,18 @@ node node_modules/dsh-eplan/setup.mjs        # 打印「全部就绪」即成功
 - `page_create` 不覆盖已有页，页号重复返回 `PAGE_EXISTS`；要在已有页上接着画就传 `append=true`。
 - 页名偶尔会退化成 `/1`（结构属性没落到页上），出现这种情况在创建后再赋一次 `page.Name`。
 - 页类型可选 `Schematic` / `Overview` / `Panel` / `SingleLine` / `Fluid`。
+- 页名就是 `/5` 这种，**不要加项目名或括注**：`"/5 (JQR2623)"` 会回 `PAGE_NOT_FOUND`（项目已经有单独的 `project` 字段）。页找不到时错误里直接列出这个项目现有的页名，照抄即可，不用再调一次 `pages`。
+
+## 设备标识：EPLAN 的全名带结构前缀
+
+关键词: OBJECT_NOT_FOUND, deviceTag, 设备标识, 连接点, 结构前缀, =+, 高层代号, 位置代号, 定位对象, objectId, OBJECT_AMBIGUOUS, 匹配不到
+
+页上的真实标识是**全名**，前面带着结构代号：`=+-U16:I0.0`（`=` 高层代号、`+` 位置代号，两个都空着就是这个样子）。而图上显示、人嘴里说的是去掉前缀的 `-U16` / `-U16:I0.0`。
+
+- 两种写法现在都能定位（前缀只由 `=` `+` 组成时算匹配），但**报错里给的永远是全名** —— 照 `page_inspect view="list"` 的 `rows[].tag` 抄最稳。
+- 器件本体和它的连接点是两个对象：`-U16` 定位本体，`-U16:I0.0` 定位第 0 号连接点。删连接点别写本体的名字。
+- 找不到时错误里会列出「长得像的」真实标识，直接挑一个用，别重复提交同一个猜的名字。
+- `OBJECT_AMBIGUOUS` 会把命中的对象连同各自的 `objectId` / 坐标一起列出来，从里面挑一个填 `select.objectId`。
 
 ## 布局引用写错：报错文本的含义
 
@@ -382,6 +394,7 @@ EPLAN API 的改动**不进图形界面的撤销栈**，Ctrl+Z 对它们无效�
 - 符号名一次没命中就先换库再搜（`SPECIAL` ↔ `GB_symbol`），换完还没有才说明真没有。不要为同一个名字在同一个库里反复搜。
 - 一次调用返回上限 200：`limit` 最大 200，超过会被拒；要更多就换更窄的关键词分批查，或用 `offset` 翻页。
 - 引脚坐标属于几何，必须实时取：`symbol_catalog {"action":"pins"}`（给相对坐标）。查过的符号会被记下来，但只记「查过」，坐标不落盘。
+- `pins` 的 `symbols` 要的是**符号名数组**：`["FA3","TLRU"]`。一次只查一个库，库名整批写一次 `library`。写成 `[{symbol:"BP",library:"SPECIAL"},…]` 也能跑（会取出符号名），但一批跨多个库会被挡回来，得按库分批。
 - 中文概念搜不到是正常的：库里没有中文名。`search` 自带一张中文对应表（空开→`FA3`、中断点→`BP`、电源引入→`CDPST`、连接点→`CO`/`TLRU`），命中就直接用 `concepts` 里的结果。
 - 表里没有的概念，用 `symbol_catalog {"action":"visual", "symbols":[...]}` 一次画出十几个用眼睛认，比翻全表快一个数量级。
 
