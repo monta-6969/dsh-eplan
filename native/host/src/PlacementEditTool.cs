@@ -65,7 +65,6 @@ namespace EplanMcpHost
             Page page;
             Function function;
             ResolveFunction(args, out page, out function);
-
             string to = args["to"].AsString(null);
             if (string.IsNullOrEmpty(to))
                 throw new HostException("BAD_ARGUMENT", "要给 to（新的设备标识），例如 \"-K2\"。");
@@ -151,6 +150,18 @@ namespace EplanMcpHost
             target = matches[0];
         }
 
+        /// <summary>
+        /// 按 selector 找**唯一一个** Function。
+        ///
+        /// 2026-12-01：这里原来一命中就 `break`，取的是页上**第一个**匹配项。
+        /// 同一页的两个不同结构位置上各有一台 `-K1` 是常见写法（比如现场 A 的
+        /// 柜门按钮和现场 B 的柜门按钮在两张结构下画在同一页上），这时
+        /// `placement_relabel` 改的是哪一台**取决于页面枚举顺序**——
+        /// 同一个请求，枚举顺序一反过来，就从不该动的那台改成该动的那台。
+        /// 而 delete/move 走的是 `Resolve`/`Match`，多个命中会报 OBJECT_AMBIGUOUS；
+        /// 只有改名这条分支漏了这道检查。改名尤其不能猜：它是**覆盖写**，
+        /// 悄悄改错一台就等于把两台的标识弄成一样的。
+        /// </summary>
         private static void ResolveFunction(JsonValue args, out Page page, out Function function)
         {
             JsonValue selector = args["selector"];
@@ -164,7 +175,9 @@ namespace EplanMcpHost
             string objectId = selector["objectId"].AsString(null);
             string deviceTag = selector["deviceTag"].AsString(null);
 
-            Function found = null;
+            // objectId 是精确值，命中多个说明页上真有两个同 id 的对象——那不是歧义，
+            // 是数据坏了，取第一个没有意义。只有按 deviceTag 的宽松比较才会一命中一大片。
+            List<Function> matches = new List<Function>();
             Function[] functions = page.Functions;
             if (functions != null)
             {
@@ -175,28 +188,59 @@ namespace EplanMcpHost
                         try
                         {
                             if (string.Equals(candidate.ObjectIdentifier.ToString(), objectId, StringComparison.OrdinalIgnoreCase))
-                            {
-                                found = candidate;
-                                break;
-                            }
+                                matches.Add(candidate);
                         }
                         catch { }
                     }
                     else if (!string.IsNullOrEmpty(deviceTag) &&
                              TagMatches(candidate.Name, deviceTag))
                     {
-                        found = candidate;
-                        break;
+                        matches.Add(candidate);
                     }
                 }
             }
 
-            if (found == null)
+            if (matches.Count == 0)
                 throw new HostException("OBJECT_NOT_FOUND",
                     "页「" + page.Name + "」上没有设备标识为「" + (deviceTag ?? objectId) + "」的 Function。" +
                     DescribeNearMisses(page, selector) +
                     "先 page_inspect view=\"list\" 看 rows[].tag 里的真实标识（连接点形如 \"=+-U16:I0.0\"）。");
-            function = found;
+
+            SelectMatch.Verdict verdict = SelectMatch.Of(matches.Count);
+            if (verdict == SelectMatch.Verdict.Ambiguous)
+            {
+                // 和 Resolve 一样：光说「给更具体的 objectId」没用，模型手里那一个值
+                // 重试一次还是同样的报错。把命中的全列出来，它才有得选。
+                // 候选里带**完整标识**：短名相同、结构位置不同才是这种情况的关键，
+                // 只给 objectId 的话人在外面看不出这两台到底哪里不一样。
+                string candidates = SelectMatch.Explain(DescribeFunctionNames(matches), 8);
+                throw new HostException("OBJECT_AMBIGUOUS",
+                    "设备标识「" + deviceTag + "」在这一页上匹配到 " + matches.Count + " 个 Function，" +
+                    "这次只改一个。把 selector.objectId 换成下面某一个具体值：[" + candidates + "]。");
+            }
+            function = SelectMatch.Single(matches);
+            if (function == null)
+                throw new HostException("OBJECT_NOT_FOUND",
+                    "页「" + page.Name + "」上没找到唯一的设备标识为「" + (deviceTag ?? objectId) + "」的 Function。");
+        }
+
+        /// <summary>
+        /// 命中函数的完整标识，按**固定顺序**排好再报。
+        ///
+        /// 排序不是洁癖：报错文本会进模型上下文，同一次请求两次跑出两种顺序，
+        /// 只会让人以为是两个不同的问题。按字符串序排，和 EPLAN 怎么枚举无关。
+        /// </summary>
+        private static List<string> DescribeFunctionNames(List<Function> matches)
+        {
+            List<string> names = new List<string>();
+            foreach (Function match in matches)
+            {
+                string name = null;
+                try { name = match.Name; } catch { }
+                names.Add(name ?? "?");
+            }
+            names.Sort(StringComparer.Ordinal);
+            return names;
         }
 
         /// <summary>
