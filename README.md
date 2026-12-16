@@ -148,8 +148,10 @@ native/bridge/bin/EplanBridge.exe    .NET Remoting 客户端
 | EPLAN Electric P8 2.9 | 必须开 **Remoting**（现装版本默认开，监听 49152） |
 | .NET Framework 4.x | 用系统自带 `csc.exe`（C# 5）编译宿主和桥接器，**不需要装 SDK** |
 | Node.js 20+ | MCP 服务端 |
-| DSH | 承载预设与 `video` / `speechToText` |
+| DSH | `0.3.0-rc.1` / `0.3.0-rc.2`（本版已复核 `0.3.0-rc.2`）；承载预设与 `video` / `speechToText` |
 | ffmpeg（可选） | 只有录屏摘要和量图需要；找不到报 `VIDEO_NO_FFMPEG`，可用 `EPLAN_MCP_FFMPEG` 指定 |
+
+> **DSH 0.3.0 兼容性**：本版 `engines.dsh` 为 `>=0.3.0-rc.1 <0.4.0-0`，`@deepseek-ai/dsh-mcp-client` 依赖同步到 `^0.3.0-rc.1`；已在 DSH 0.3.0-rc.2 上复核。DSH 0.2.2 及更早版本请继续使用 `dsh-eplan@0.16.4`。
 
 ### 安装
 
