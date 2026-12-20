@@ -17,7 +17,7 @@
 #   tool-subagent    —— 需要时起空上下文子代理对照参考图挑差异
 #   planning         —— /plan 与 exit_plan_mode
 #   compaction       —— 单条工具结果太长时裁剪（不是上下文压缩）
-#   tool-executor-ptc —— 必须最后一行：它把上面所有工具改成程序内 SDK 绑定
+#   tool-registry-ptc —— 必须最后一行：它把上面所有工具改成程序内 SDK 绑定（DSH 0.3.0-rc.4+）
 #
 # 故意不给：bash、pwsh、skill、workflow、web、jobs、present、todo。
 - insert:
@@ -185,5 +185,5 @@
                   headChars: 4096
                   tailChars: 1024
           # 14) PTC 执行器：必须最后一行，它把上面所有工具改成程序内 SDK 绑定。
-          - id: tool-executor-ptc
-            name: '@deepseek-ai/dsh-tool-executor-ptc'
+          - id: tool-registry-ptc
+            name: '@deepseek-ai/dsh-tool-registry-ptc'

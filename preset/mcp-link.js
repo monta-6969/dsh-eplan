@@ -12,8 +12,9 @@
  * 而装了 Node.js 的机器直接用 node.exe 更省事。两种都能处理，见 resolveNode()。
  */
 import { existsSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 export const name = 'eplan-mcp-link'
 
@@ -22,6 +23,22 @@ export const name = 'eplan-mcp-link'
 // 改成 apply 里动态 import 并且吞掉失败：最坏情况是 EPLAN 工具没挂上，
 // 预设本身照常出现，日志里有一行能看懂的原因。
 const MCP_CLIENT = '@deepseek-ai/dsh-mcp-client'
+
+/**
+ * 桌面版把 DSH 自带包放在 app.asar 里，插件源码或在 profile 外的
+ * link: 源码目录用普通 ESM 解析找不到它们。DSH_INSTALL_DIR 指向本次
+ * 运行的 DSH CLI 包；从它解析也能拿到真正的宿主版本，而不是再装一份。
+ */
+function resolveHostPackage(specifier) {
+  const installDir = process.env.DSH_INSTALL_DIR
+  if (!installDir) return undefined
+  try {
+    const fromHost = createRequire(join(installDir, 'package.json'))
+    return pathToFileURL(fromHost.resolve(specifier)).href
+  } catch {
+    return undefined
+  }
+}
 
 const here = dirname(fileURLToPath(import.meta.url))
 
@@ -71,7 +88,15 @@ export async function apply(ctx) {
 
   let McpClient
   try {
-    McpClient = await import(MCP_CLIENT)
+    try {
+      McpClient = await import(MCP_CLIENT)
+    } catch (directError) {
+      // 普通 CLI/开发布局可能直接解析得到；桌面版则需要从 DSH_INSTALL_DIR
+      // 找宿主包（见 resolveHostPackage）。两条路都失败时保留原始报错。
+      const fromHost = resolveHostPackage(MCP_CLIENT)
+      if (fromHost === undefined) throw directError
+      McpClient = await import(fromHost)
+    }
   } catch (error) {
     // 预设本身必须还能用：这里只少一组工具，不是少一个模式。
     process.stderr.write(
@@ -98,3 +123,5 @@ export async function apply(ctx) {
 
   process.stderr.write(`[eplan] MCP 服务端: ${server}\n[eplan] 解释器: ${command}\n`)
 }
+
+// 本地兼容补丁：宿主自带包从 DSH_INSTALL_DIR 解析，运行时依赖由插件安装流程提供。
