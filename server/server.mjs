@@ -502,7 +502,19 @@ function projectDir(project) {
     throw fail('BAD_ARGUMENT', '台账动作需要 project。', '传项目名，例如 "test"。')
   }
   // 项目名会变成目录名：把 Windows 不允许的字符换掉，防止路径穿越。
-  return join(PROJECTS_DIR, name.replace(/[\\/:*?"<>|]/g, '_'))
+  const safe = name.replace(/[\\/:*?"<>|]/g, '_')
+  // Windows 会丢掉目录名末尾的点和空格：".", "..", "...", ".. ." 都会被当成当前目录、
+  // 上级目录或空段，台账/锁文件就落到 projects/ 外面去了。只有点号的（去掉末尾点/空格后）
+  // 一律拒绝 —— 项目名不会是这种写法。
+  const trimmed = safe.replace(/[. ]+$/g, '')
+  if (trimmed.length === 0 || /^\.+$/.test(trimmed)) {
+    throw fail(
+      'BAD_ARGUMENT',
+      `项目名「${name}」不能当台账目录名。`,
+      '用 EPLAN 里那个项目名或 .elk 路径，别用 "." / ".." 这类只有点号的写法。',
+    )
+  }
+  return join(PROJECTS_DIR, safe)
 }
 
 function readPlan(project) {
@@ -929,14 +941,17 @@ async function statusResult() {
     // 桥接通了但项目没加载也是 ready:false —— 这种最容易被当成「没事」继续往下调，
     // 然后每一步都报 EPLAN_NOT_RUNNING。这里把话说透。
     if (result.ready !== true) {
+      const noProject = (result.currentProject ?? null) === null
       Object.assign(
         result,
         notReadyFields({
-          message:
-            (result.currentProject ?? null) === null
-              ? 'EPLAN 连着，但没有加载任何项目（API 只在项目加载后可用）。'
-              : 'EPLAN 连着，但还没就绪。',
-          code: result.eplanCode,
+          message: noProject
+            ? 'EPLAN 连着，但没有加载任何项目（API 只在项目加载后可用）。'
+            : 'EPLAN 连着，但还没就绪。',
+          // 宿主 status 不写 eplanCode：没项目时就是 NO_PROJECT，否则按默认的
+          // EPLAN_NOT_RUNNING 兜底。不补这一条，nextSteps 会叫模型去 launch ——
+          // EPLAN 明明开着，再拉一个实例只会抢项目锁。
+          code: result.eplanCode ?? (noProject ? 'NO_PROJECT' : undefined),
           processes: eplanProcessIds(),
         }),
       )
@@ -1736,9 +1751,18 @@ async function briefResult(args = {}) {
 
   if (out.ready !== true) {
     // brief 是最容易「看到 ready:false 就再 brief 一次」的地方，指引跟前一步一样。
+    // 宿主 status 不写 eplanCode：没项目时按 NO_PROJECT 给指引（open_project），
+    // 不要落回默认的 launch —— EPLAN 已经开着，再拉一个实例只会抢项目锁。
+    const noProject = out.eplan === undefined && (out.project ?? null) === null
     Object.assign(
       out,
-      notReadyFields({ message: out.eplan?.message, code: out.eplan?.code, processes: ids }),
+      notReadyFields({
+        message:
+          out.eplan?.message ??
+          (noProject ? 'EPLAN 连着，但没有加载任何项目（API 只在项目加载后可用）。' : undefined),
+        code: out.eplan?.code ?? status?.eplanCode ?? (noProject ? 'NO_PROJECT' : undefined),
+        processes: ids,
+      }),
     )
   } else {
     out.hint =
@@ -1930,6 +1954,8 @@ function jobPayload(job, extra = {}) {
     if (job.unresponsive) {
       return {
         ...base,
+        eplanUnresponsive: true,
+        // 兼容 0.17.0 及以前拼错的字段名：旧调用方/旧提示还在读它。
         epanUnresponsive: true,
         hint:
           'EPLAN 主线程没回话（2 秒探针超时）：几乎可以断定正压着一个模态框。'
@@ -2235,7 +2261,12 @@ regTool(
               '确实要再起一个才传 force:true。',
           })
         }
-        const elk = args.project || args.name ? projectElkPath({ name: args.name ?? args.project, path: args.path, dir: args.dir }) : null
+        // 只给 path（.elk 绝对路径）也要算「有项目」：以前只认 project/name，
+        // launch 收到 project=null，项目不会被自动加载，模型还得再 open_project 一次。
+        const elk =
+          args.project || args.name || args.path
+            ? projectElkPath({ name: args.name ?? args.project, path: args.path, dir: args.dir })
+            : null
         let launched
         try {
           launched = await callBridge(
@@ -3469,6 +3500,38 @@ regTool(
         detail: args.detail,
         view: args.view,
       })
+      if (shot.isError === true) {
+        // 出图失败时 invokeLook 只给一个 isError 文本块；以前这里把 text 全滤掉，
+        // isError 也没了 —— 模型以为 both 成功拿到了图和结构，其实根本没看到图。
+        // 结构已经拿到了，原样留在第一条 text 里；错误单独放一条并标 isError。
+        const detail = shot.content?.find((block) => block.type === 'text')?.text ?? ''
+        let lookError
+        try {
+          lookError = JSON.parse(detail)
+        } catch {
+          lookError = { ...(detail ? { message: detail } : {}), code: 'LOOK_FAILED' }
+        }
+        return {
+          isError: true,
+          content: [
+            { type: 'text', text: JSON.stringify(structure) },
+            {
+              type: 'text',
+              text: JSON.stringify({
+                ok: false,
+                op: 'page_inspect',
+                format: 'both',
+                code: lookError?.code ?? 'LOOK_FAILED',
+                message: lookError?.message ?? '出图失败，但没拿到原因。',
+                lookError,
+                hint:
+                  '结构在上面第一条 text 里已经拿到了；只是图没出成，别当成已经看过图。' +
+                  '修完出图问题后单独 page_inspect{format:"image"} 再核对一次。',
+              }),
+            },
+          ],
+        }
+      }
       return {
         content: [
           { type: 'text', text: JSON.stringify(structure) },
@@ -3523,9 +3586,11 @@ regTool(
     }
 
     let raw = null
+    let rawError = null
     try {
       raw = await callBridge('inspect', { project: args.project, page: args.page, limit: 500 })
-    } catch {
+    } catch (error) {
+      rawError = error
       raw = null
     }
 
@@ -3562,7 +3627,22 @@ regTool(
     const geometryErrors = geometry.filter((problem) => problem.kind !== 'label_overlap')
     const geometryWarnings = geometry.filter((problem) => problem.kind === 'label_overlap')
 
-    const errors = [...(host?.problems ?? []), ...geometryErrors.map(formatGeometry)]
+    // 「两条都过才算过」：一半检查没跑成时不能给 pass —— 以前 hostError 只当字段输出、
+    // raw 读不到就当没几何问题，errors 为空，于是检查压根没跑也回 verdict:"pass"。
+    const errors = []
+    if (hostError) {
+      errors.push(
+        `EPLAN 自查没跑成（${hostError.code}）：${hostError.message}。这一半没检查，结论不能当 pass。`,
+      )
+    } else if (host === null) {
+      errors.push('EPLAN 自查没有返回结果（check 结果为空）。这一半没检查，结论不能当 pass。')
+    }
+    if (raw === null) {
+      errors.push(
+        `页面结构没读到（${rawError?.code ?? 'UNKNOWN'}）：${rawError?.message ?? 'inspect 结果为空'}。几何检查没跑，结论不能当 pass。`,
+      )
+    }
+    errors.push(...(host?.problems ?? []), ...geometryErrors.map(formatGeometry))
     const warnings = [...(host?.warnings ?? []), ...geometryWarnings.map(formatGeometry)]
 
     // 看相：只给数字和建议，不进 errors/warnings —— 审美不是硬伤，
@@ -3573,31 +3653,43 @@ regTool(
     let intent = null
     if (Array.isArray(args.expectDevices) && args.expectDevices.length > 0) {
       const expected = [...new Set(args.expectDevices.map((tag) => String(tag).trim()).filter(Boolean))]
-      // 器件名在 EPLAN 里带结构前缀（=+-F11），设备标识部分从第一个 "-" 开始。
-      const tags = []
-      for (const fn of raw?.functions ?? []) {
-        const name = typeof fn?.name === 'string' ? fn.name : ''
-        const cut = name.indexOf('-')
-        if (cut >= 0) tags.push(name.slice(cut))
-      }
-      const unique = [...new Set(tags)]
-      const matched = new Set()
-      for (const tag of unique) {
-        for (const want of expected) {
-          if (tag === want || tag.startsWith(`${want}:`)) matched.add(want)
+      if (raw === null) {
+        // 结构没读到 ≠ 器件不在：以前这里把整张清单都记成 missing 并写进 errors，
+        // 模型会以为器件真的缺了，跑去重画/补器件。真正的错因是上面那条「没读到」。
+        intent = {
+          expected: expected.length,
+          found: 0,
+          missing: [],
+          extraCount: 0,
+          extraSample: [],
+          skipped: '读不到页面结构，器件清单没核对',
         }
+      } else {
+        // 器件名在 EPLAN 里带结构前缀（=+-F11），设备标识部分从第一个 "-" 开始。
+        const tags = []
+        for (const fn of raw.functions ?? []) {
+          const name = typeof fn?.name === 'string' ? fn.name : ''
+          const cut = name.indexOf('-')
+          if (cut >= 0) tags.push(name.slice(cut))
+        }
+        const unique = [...new Set(tags)]
+        const matched = new Set()
+        for (const tag of unique) {
+          for (const want of expected) {
+            if (tag === want || tag.startsWith(`${want}:`)) matched.add(want)
+          }
+        }
+        const missing = expected.filter((want) => !matched.has(want))
+        const extra = unique.filter((tag) => !expected.some((want) => tag === want || tag.startsWith(`${want}:`)))
+        intent = {
+          expected: expected.length,
+          found: matched.size,
+          missing,
+          extraCount: extra.length,
+          extraSample: extra.slice(0, 8),
+        }
+        if (missing.length > 0) errors.push(`意图清单里的器件没找到：${missing.join('、')}`)
       }
-      const missing = expected.filter((want) => !matched.has(want))
-      const extra = unique.filter((tag) => !expected.some((want) => tag === want || tag.startsWith(`${want}:`)))
-      intent = {
-        expected: expected.length,
-        found: matched.size,
-        missing,
-        extraCount: extra.length,
-        extraSample: extra.slice(0, 8),
-        ...(raw === null ? { skipped: '读不到页面结构，器件清单没核对' } : {}),
-      }
-      if (missing.length > 0) errors.push(`意图清单里的器件没找到：${missing.join('、')}`)
     }
 
     const verdict = errors.length > 0 ? 'fail' : warnings.length > 0 ? 'warn' : 'pass'
@@ -3645,7 +3737,9 @@ regTool(
           ? '可以交付。交付前再出一张图核对一眼。'
           : verdict === 'warn'
             ? '能交付，但上面 warnings 里每条都值得看一眼：能改就改，改不了就在汇报里说明。'
-            : '先修 errors，每条的括号里就是改法；修完重新 validate 一次。',
+            : hostError || host === null || raw === null
+              ? '这次有一半检查没跑成（看 errors 里带「没跑成 / 没读到」的条目）：先把 EPLAN 连通、把页面读出来，再重新 validate 一次；这次不能当 pass。'
+              : '先修 errors，每条的括号里就是改法；修完重新 validate 一次。',
     })
   },
 )
@@ -3784,7 +3878,33 @@ regTool(
   },
   async (args) => {
     need(args, ['operation_id'], 'rollback')
-    return invoke('op_rollback', { operation_id: args.operation_id })
+    const callArgs = { operation_id: args.operation_id }
+    let outcome
+    try {
+      outcome = await callBridge('op_rollback', callArgs)
+    } catch (error) {
+      return failed('op_rollback', error, repeatNote('op_rollback', callArgs, error))
+    }
+    // 建页时 page_create 会自动占位（claimPage），page_delete 会顺手释放，回退建页以前没有：
+    // 页已经删了但 lock 还在（6 小时 TTL），别的会话会被 PAGE_LOCKED 挡在门外。
+    // 只在「这次真的撤掉了」时释放；alreadyUndone / 撤不了 / 插元件都不动锁。
+    if (
+      outcome?.undone === true &&
+      outcome?.alreadyUndone !== true &&
+      outcome?.op === 'page_create' &&
+      outcome?.project &&
+      outcome?.page
+    ) {
+      try {
+        const released = releasePage({ project: outcome.project, page: outcome.page })
+        outcome.lockReleased = released.released === true
+        if (!outcome.lockReleased) outcome.lockNote = '这页没有占位记录（可能本来就没占到，或已被释放）。'
+      } catch (error) {
+        // 页已经撤回成功，释放占位失败不能把成功结果变成失败，但要说明锁还在。
+        outcome.lockReleaseError = `页已经撤回，但释放占位失败：${error.message}。这个页名可能还占着锁，必要时 workspace{action:"release"}。`
+      }
+    }
+    return ok(outcome)
   },
 )
 

@@ -337,6 +337,41 @@ console.log('\n── 指引 3：缺页就建页，不许去找「现成的替�
   check('未探测分支也带着这条', unknown.includes('不要去找替代品'), '')
 }
 
+console.log('\n── 分支 5：EPLAN 连着但没加载项目（错误码只在 eplanCode）────────────')
+{
+  // 宿主 status 不写 eplanCode；server 的 brief 把「没项目」放在 eplanCode 里。
+  // runtimeFacts 只读 facts.eplan.code 的话会丢码，退化成默认的 launch 指引 ——
+  // EPLAN 明明开着，模型却被叫去再拉一个实例。
+  const noProjectBrief = {
+    mode: 'all',
+    ready: false,
+    blocked: true,
+    eplanCode: 'NO_PROJECT',
+    message: 'EPLAN 连着，但没有加载任何项目（API 只在项目加载后可用）。',
+    project: null,
+    projectPath: null,
+    pageCount: null,
+    locked: false,
+    readOnly: false,
+    visiblePage: null,
+    openProjects: [],
+    symbolLibraries: [],
+    nextSteps: [
+      'workspace{action:"open_project", name:"<项目名>"} —— 先打开一个项目，API 只在项目加载后可用。',
+      '不知道项目名就问用户，不要自己建一个新项目顶上。',
+    ],
+  }
+  const { tools } = fakeTools({ execute: async () => batch(successResult(noProjectBrief)) })
+  const runtime = await runtimeFacts(tools)
+  check('没项目时 ready 为 false', runtime.ready === false, String(runtime.ready))
+  check('从 eplanCode 拿到 NO_PROJECT', runtime.code === 'NO_PROJECT', String(runtime.code))
+  check('原因带出来了', String(runtime.reason).includes('没有加载任何项目'), String(runtime.reason))
+  const text = renderBootstrap(facts, runtime, null)
+  check('文本里带 NO_PROJECT', text.includes('NO_PROJECT'), '')
+  check('指引里是 open_project', text.includes('open_project'), '')
+  check('指引里不再出现 launch', !text.includes('launch'), '')
+}
+
 console.log('\n── 导出面：__testing 一个都不能少 ────────────────────────────')
 {
   const expected = ['renderBootstrap', 'localFacts', 'taskHintOf', 'runtimeFacts', 'renderLocks']

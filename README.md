@@ -148,10 +148,10 @@ native/bridge/bin/EplanBridge.exe    .NET Remoting 客户端
 | EPLAN Electric P8 2.9 | 必须开 **Remoting**（现装版本默认开，监听 49152） |
 | .NET Framework 4.x | 用系统自带 `csc.exe`（C# 5）编译宿主和桥接器，**不需要装 SDK** |
 | Node.js 20+ | MCP 服务端 |
-| DSH | `0.3.0-rc.4`（本机兼容补丁已实测；上游 v0.17.0 原本只复核到 `0.3.0-rc.2`）；承载预设与 `video` / `speechToText` |
+| DSH | `0.4.0-alpha.1`（已在桌面加载运行并跑完全部离线用例；兼容 `0.3.0-rc.1` 起的 0.3.0 系列，0.3.0-rc.4 也已复核）；承载预设与 `video` / `speechToText` |
 | ffmpeg（可选） | 只有录屏摘要和量图需要；找不到报 `VIDEO_NO_FFMPEG`，可用 `EPLAN_MCP_FFMPEG` 指定 |
 
-> **DSH 0.3.0 兼容性**：上游 `v0.17.0` 的 `engines.dsh` 为 `>=0.3.0-rc.1 <0.4.0-0`，但只在 rc.2 上复核。本机补丁适配 rc.4：PTC 末行改用 `@deepseek-ai/dsh-tool-registry-ptc`；`mcp-link.js` 的客户端在桌面版从 `DSH_INSTALL_DIR` 解析宿主包，避免把 app.asar 里的自带包误判为缺失。DSH 0.2.2 及更早版本请继续使用 `dsh-eplan@0.16.4`。
+> **DSH 兼容性**：`engines.dsh` 为 `>=0.3.0-rc.1 <0.4.0-0 || ^0.4.0-alpha.1`。从 0.3.0-rc.4 到 0.4.0-alpha.1 的适配点：`tools.restrict()` 的未知工具报错文案由 `global` 改为 `inherited`（`preset/restrict-tools.js` 同时识别两种）；技能注册的 `content` 在 0.4 中必须是字符串而不是惰性函数（`preset/skill-docs.js` 注册时即读好正文，缓存仍保留）；`brief` 未就绪时错误码也可能只在 `eplanCode` 字段（`preset/bootstrap.js` 的 `runtimeFacts` 已兼容）；PTC 末行使用 `@deepseek-ai/dsh-tool-registry-ptc`。DSH 0.2.2 及更早版本请继续使用 `dsh-eplan@0.16.4`。
 
 ### 安装
 
@@ -167,7 +167,7 @@ node node_modules/dsh-eplan/setup.mjs        # 打印「全部就绪」即成功
 
 ### 自检
 
-不碰 EPLAN 就能跑，改完任意一侧都该全绿（22 个用例）：
+不碰 EPLAN 就能跑，改完任意一侧都该全绿（31 个离线脚本：含 `stub-bridge` / `fixture-bridge` 编译用例，`call-tool.mjs` 是手工调用入口不算用例）：
 
 ```powershell
 node test\check-docs.mjs          # 文档与工具面一致

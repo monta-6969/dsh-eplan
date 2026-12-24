@@ -100,9 +100,13 @@ export function apply(ctx) {
         whenToUse: skill.whenToUse,
         // 模型可以调；用户也可以用 /eplan-drawing 直接呼出。
         invocation: { modelInvocable: true, userInvocable: true },
+        source: 'runtime',
         provider: 'eplan',
         resourceBase: { kind: 'directory', path: join(SKILL_ROOT, skill.name) },
-        content: () => readSkillBody(skill.name),
+        // DSH 0.4 起 skills.get() 会校验 content 必须是字符串（0.4 的 SkillDefinition.content
+        // 已从惰性函数改成 string）；留函数会在模型 skill() 加载时抛 SKILL_INVALID_DEFINITION。
+        // 正文在注册时读好，缓存仍由 readSkillBody 管。
+        content: readSkillBody(skill.name),
       }),
       `eplan: skill ${skill.name}`,
     )

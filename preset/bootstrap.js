@@ -304,7 +304,9 @@ async function runtimeFacts(tools, { mountWaitMs = MOUNT_WAIT_MS } = {}) {
   return {
     ...facts,
     ready: false,
-    code: facts.code ?? facts.eplan?.code,
+    // brief 未就绪时把真实错误码写在 eplanCode（notReadyFields 的字段名）；0.4 的
+    // status/brief 走「EPLAN 在跑但没开项目」这条路时，不再只有 eplan.code 一种来源。
+    code: facts.code ?? facts.eplanCode ?? facts.eplan?.code,
     message: facts.message ?? facts.reason ?? facts.eplan?.message,
     reason: facts.reason ?? facts.message ?? facts.eplan?.message ?? 'brief 说还没就绪，但没给原因。',
   }

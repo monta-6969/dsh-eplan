@@ -42,7 +42,7 @@ const DENY_REQUIRED = ['working_directory'];
  *  遮掉 skill 工具就等于把按需加载技能的唯一入口关掉。
  *  bili 异步注册，没装或还没注册上都不算错。compress 不在里面，保留。 */
 const DENY_OPTIONAL = [
-  'edit', 'write', 'glob', 'grep', 'pwsh', 'workflow',
+  'edit', 'write', 'apply_patch', 'glob', 'grep', 'pwsh', 'workflow',
   'todo_write', 'present', 'plugin_manager',
   'schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit',
   'team_task_create', 'team_task_list', 'team_task_get', 'team_task_update',
@@ -63,12 +63,15 @@ export const DENY_LISTS = Object.freeze({
 
 /**
  * 从 restrict 的报错里取出它不认识的名字。
- * 报错形如 `tools.restrict() names unknown global tool "a", "b"; known global
- * tools: ...` —— 分号前就是全部未知名字。
+ * 0.3 报错形如 `tools.restrict() names unknown global tool "a", "b"; known global
+ * tools: ...`；0.4 改成了 `names unknown inherited tool(s) "..."; known inherited
+ * tools: ...`。分号前就是全部未知名字。
+ * 只认旧文案的话，新宿主一旦开始校验 deny 名单，未知名字就一条也剔不出来，
+ * 整轮 sweep 会直接放弃（required 缺席也报不出来）。
  */
 const unknownNames = (error) => {
   const text = error instanceof Error ? error.message : String(error);
-  if (!text.includes('names unknown global tool')) return [];
+  if (!/names unknown (?:global|inherited) tools?/.test(text)) return [];
   return [...text.split(';')[0].matchAll(/"([^"]+)"/g)].map((match) => match[1]);
 };
 
